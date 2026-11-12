@@ -24,36 +24,72 @@ spec.loader.exec_module(panel)
 
 
 class NativeTest(unittest.TestCase):
-    def test_hidden_avatar_does_no_frame_or_terminal_work_and_resumes(self):
+    def run_avatar(self, status, duration=4, payload=lambda path, *a, **kw: str(path).encode()):
+        clock = SimpleNamespace(now=100.)
         class Output:
             def __init__(self): self.buffer = io.BytesIO()
-        out = Output()
-        visibility = iter([(False, (16, 32)), (True, (16, 32))])
-        provider = unittest.mock.Mock(return_value='luffy/idle')
-        folder = ROOT/'assets/cast/luffy/idle'
-        def sleep(seconds):
-            if provider.called: raise KeyboardInterrupt
+        out, draws, reports, reads = Output(), [], [], []
+        def sleep(seconds): clock.now += seconds
+        def render(*args, **kwargs):
+            draws.append(clock.now)
+            return payload(*args, **kwargs)
+        def provider():
+            reads.append(clock.now)
+            return 'luffy/idle'
         with patch.dict(os.environ, {'TMUX': 'test', 'TMUX_PANE': '%1'}), \
              patch.object(sys, 'stdout', out), \
-             patch.object(native_avatar, 'pane_status', side_effect=lambda *a: next(visibility)), \
-             patch.object(native_avatar.time, 'monotonic', side_effect=iter([0, 0, 0, 1, 1])), \
+             patch.object(native_avatar, 'pane_status', side_effect=lambda *a: status(clock.now)), \
+             patch.object(native_avatar.time, 'monotonic', side_effect=lambda: clock.now), \
+             patch.object(native_avatar.time, 'time', side_effect=lambda: clock.now), \
              patch.object(native_avatar.time, 'sleep', side_effect=sleep), \
              patch.object(os, 'get_terminal_size', return_value=os.terminal_size((12, 5))) as get_size, \
-             patch.object(native_avatar.graphics, 'frame_at', return_value=folder/'00.png'), \
-             patch.object(native_avatar, 'render_frame', return_value=b'sixel-frame') as render:
-            native_avatar.paint(provider)
-        self.assertEqual(provider.call_count, 1)
-        self.assertEqual(get_size.call_count, 1)
-        self.assertEqual(render.call_count, 1)
-        self.assertEqual(out.buffer.getvalue().count(b'sixel-frame'), 1)
+             patch.object(native_avatar, 'folder_for', return_value=Path('/frames')), \
+             patch.object(native_avatar.graphics, 'frame_at', side_effect=lambda folder, now: folder/f'{now}.png'), \
+             patch.object(native_avatar, 'load_frame', return_value=(1, 1, [(0, 0, 0)], b'\0')), \
+             patch.object(native_avatar, 'render_frame', side_effect=render), \
+             patch.object(native_avatar, 'write_stats', side_effect=lambda path, data: reports.append(dict(data))):
+            native_avatar.paint(provider, seconds=duration)
+        return SimpleNamespace(output=out.buffer.getvalue(), draws=draws, reports=reports,
+                               reads=reads, size_reads=get_size.call_count)
+
+    def test_hidden_avatar_does_no_frame_or_terminal_work_and_resumes(self):
+        result = self.run_avatar(lambda now: (now >= 102, (16, 32), None))
+        self.assertTrue(result.reads)
+        self.assertGreaterEqual(min(result.reads), 102)
+        self.assertEqual(result.size_reads, len(result.reads))
+        self.assertEqual(result.reports[0]['pause_reason'], 'hidden')
+
+    def test_continuous_input_pauses_images_then_animation_resumes(self):
+        result = self.run_avatar(lambda now: (True, (16, 32), int(min(now, 104))), duration=8)
+        self.assertTrue(result.draws)
+        self.assertGreaterEqual(min(result.draws), 106)
+        self.assertEqual(result.reports[0]['pause_reason'], 'input')
+        self.assertFalse(result.reports[-1]['paused'])
+        self.assertTrue(all(b-a >= native_avatar.FRAME_INTERVAL-1e-9
+                            for a, b in zip(result.draws, result.draws[1:])))
+
+    def test_identical_pixels_in_different_frames_are_not_retransmitted(self):
+        result = self.run_avatar(lambda now: (True, (16, 32), None), payload=lambda *a, **kw: b'same-image')
+        self.assertGreater(len(result.draws), 1)
+        self.assertEqual(result.output.count(b'same-image'), 1)
+        self.assertEqual(result.reports[-1]['frames'], 1)
+
+    def test_hidden_window_repaints_same_image_on_return(self):
+        result = self.run_avatar(lambda now: (now < 101 or now >= 103, (16, 32), None),
+                                 duration=5, payload=lambda *a, **kw: b'same-image')
+        self.assertEqual(result.output.count(b'same-image'), 2)
+
+    def test_missing_or_future_input_timestamp_does_not_freeze_animation(self):
+        for timestamp in (None, 102, 90):
+            self.assertFalse(native_avatar.recent_input(timestamp, 100))
 
     def test_visibility_tracks_own_window_attachment_and_zoom(self):
         with patch.dict(os.environ, {'TMUX': 'test'}):
-            for value, expected in (('1|0|0|1|16|32', True), ('0|0|0|1|16|32', False),
-                                    ('1|0|0|0|16|32', False), ('1|1|0|1|16|32', False),
-                                    ('1|1|1|1|16|32', True)):
+            for value, expected in (('1|0|0|1|16|32|100', True), ('0|0|0|1|16|32|100', False),
+                                    ('1|0|0|0|16|32|100', False), ('1|1|0|1|16|32|100', False),
+                                    ('1|1|1|1|16|32|100', True)):
                 with patch.object(native_avatar.graphics, 'tmux', return_value=value):
-                    self.assertEqual(native_avatar.pane_status('%1', (10, 20)), (expected, (16, 32)))
+                    self.assertEqual(native_avatar.pane_status('%1', (10, 20)), (expected, (16, 32), 100))
 
     def test_all_animation_frames_have_valid_indexed_data(self):
         for path in (ROOT/'assets/cast').glob('*/*/*.png'):

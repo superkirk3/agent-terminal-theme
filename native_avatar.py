@@ -15,6 +15,8 @@ from sixel_frames import load_frame, render_frame
 ROOT = Path(__file__).resolve().parent
 BG = (40, 44, 52)
 STYLE = b'\x1b[0m\x1b[48;2;40;44;52m\x1b[38;2;230;234;242m'
+FRAME_INTERVAL = 1/3
+INPUT_QUIET_SECONDS = 2
 
 
 def canvas(columns, rows, cw, ch, bottom_padding=1):
@@ -37,18 +39,24 @@ def folder_for(key):
 
 
 def pane_status(pane, metrics):
-    """Return visibility and cell size in one tmux query; detached panes can idle."""
-    if not pane or not os.environ.get('TMUX'): return True, metrics
+    """Read visibility, cell size and last session input in one tmux query."""
+    if not pane or not os.environ.get('TMUX'): return True, metrics, None
     fields = graphics.tmux('display-message', '-p', '-t', pane,
         '#{window_active}|#{window_zoomed_flag}|#{pane_active}|#{session_attached}|'
-        '#{window_cell_width}|#{window_cell_height}').split('|')
-    if len(fields) != 6: return False, metrics
-    active, zoomed, focused, attached, cw, ch = fields
+        '#{window_cell_width}|#{window_cell_height}|#{session_activity}').split('|')
+    if len(fields) != 7: return False, metrics, None
+    active, zoomed, focused, attached, cw, ch, activity = fields
     if cw.isdigit() and ch.isdigit() and int(cw) > 0 and int(ch) > 0:
         metrics = int(cw), int(ch)
     visible = (active == '1' and attached.isdigit() and int(attached) > 0
                and (zoomed != '1' or focused == '1'))
-    return visible, metrics
+    return visible, metrics, int(activity) if activity.isdigit() else None
+
+
+def recent_input(activity, now):
+    # tmux updates session_activity on client input/attachment, not pane output.
+    # Only the timestamp is read: no key bindings, hooks or input capture.
+    return activity is not None and 0 <= now-activity < INPUT_QUIET_SECONDS
 
 
 def write_stats(path, data):
@@ -63,18 +71,21 @@ def paint(key_provider, seconds=0, stats='', bottom_padding=1, watch_socket=''):
     sys.stdout.buffer.write(STYLE+b'\x1b[2J\x1b[?25l')
     start = time.monotonic()
     previous = None
+    previous_raw = None
     metrics = (16, 32)
     next_status = next_stats = 0
     visible = True
-    paused = None
+    pause_reason = None
+    activity = None
     frames = 0
     encoded_bytes = 0
     key = dimensions = size = None
 
-    def report(hidden):
+    def report(reason):
         write_stats(stats, {'frames': frames, 'key': key, 'canvas': dimensions,
                     'pane': [size.columns, size.lines] if size else None, 'cell': metrics,
-                    'bottom_padding': bottom_padding, 'paused': hidden, 'bytes': encoded_bytes})
+                    'bottom_padding': bottom_padding, 'paused': reason is not None,
+                    'pause_reason': reason, 'max_fps': 1/FRAME_INTERVAL, 'bytes': encoded_bytes})
 
     try:
         while not seconds or time.monotonic()-start < seconds:
@@ -83,15 +94,18 @@ def paint(key_provider, seconds=0, stats='', bottom_padding=1, watch_socket=''):
             now = time.monotonic()
             pane = os.environ.get('TMUX_PANE', '')
             if now >= next_status:
-                visible, metrics = pane_status(pane, metrics)
+                visible, metrics, activity = pane_status(pane, metrics)
                 next_status = now+1
-            if not visible:
-                if paused is not True: report(True)
-                paused = True
-                time.sleep(.5)
+            reason = 'hidden' if not visible else 'input' if recent_input(activity, time.time()) else None
+            if reason:
+                if pause_reason != reason:
+                    report(reason)
+                    next_stats = now+1
+                pause_reason = reason
+                time.sleep(FRAME_INTERVAL if visible else .5)
                 continue
-            if paused is True: previous = None
-            paused = False
+            if pause_reason == 'hidden': previous = previous_raw = None
+            pause_reason = None
             size = os.get_terminal_size()
             if size.lines != 5 or size.columns != 12:
                 graphics.tmux('resize-pane', '-t', pane, '-x', '12', '-y', '5')
@@ -107,24 +121,28 @@ def paint(key_provider, seconds=0, stats='', bottom_padding=1, watch_socket=''):
                     # Some source animations contain completely transparent
                     # transition frames. Retain the visible frame through them.
                     if pixels.count(255) == len(pixels):
-                        time.sleep(.2)
+                        time.sleep(FRAME_INTERVAL)
                         continue
                     raw = render_frame(str(frame), *dimensions, matte=BG)
                 except (OSError, ValueError, struct.error, zlib.error):
                     # An incomplete/custom asset must not kill the image pane.
-                    time.sleep(.2)
+                    time.sleep(FRAME_INTERVAL)
                     continue
                 # Native tmux owns the pane, image, and cursor. No passthrough,
                 # ancestor coordinates, manual erases, or DECSET 2026 are used.
-                sys.stdout.buffer.write(b'\x1b[1;1H'+raw)
-                sys.stdout.buffer.flush()
-                frames += 1
-                encoded_bytes += len(raw)
+                # Different source frame files can produce the same picture.
+                # Avoid allocating another terminal image for unchanged pixels.
+                if raw != previous_raw:
+                    sys.stdout.buffer.write(b'\x1b[1;1H'+raw)
+                    sys.stdout.buffer.flush()
+                    frames += 1
+                    encoded_bytes += len(raw)
+                    previous_raw = raw
                 previous = identity
             if now >= next_stats:
-                report(False)
+                report(None)
                 next_stats = now+1
-            time.sleep(.2)
+            time.sleep(FRAME_INTERVAL)
     except (KeyboardInterrupt, BrokenPipeError):
         pass
 
