@@ -39,6 +39,14 @@ Rex 中若出现多个人物叠在一起，更新安装并运行 `agent-theme re
 
 嵌套布局、切换不同终端附着到同一个 tmux session，以及 CLI/终端更新，都可能影响图像协议。Windows 图片异常时可用 `AGENT_THEME_WINDOWS_TEXT=1 codex`；需要排除整个主题时用 `CODEX_THEME_DISABLE=1 codex`。
 
+## 长时间使用后整个 Windows Terminal 输入变卡
+
+先区分 Windows 终端渲染与 WSL 内部资源压力：卡顿时记录 Windows Terminal / DWM 的内存、CPU 和 GPU 占用，同时检查 WSL 的 `vmstat`、可用内存和换页情况。恢复正常后的采样只能作为基线，不能据此确认间歇性卡顿的根因。
+
+Windows Terminal 1.25 包含回滚历史时的显卡内存增长、睡眠唤醒后渲染卡顿的修复；旧版 1.24 用户可按 [微软发布说明](https://github.com/microsoft/terminal/releases/tag/v1.25.3131.0)更新。这个上游问题的修复说明见 [AtlasEngine #20723](https://github.com/microsoft/terminal/pull/20723)。
+
+新版 Windows 动图面板会暂停隐藏、未附着以及被其他 pane 缩放遮住的头像，切回时继续播放；可见窗口保留真实动画。诊断计数每秒写入一次，`image.json` 的 `paused` 可用于确认后台已暂停。这减少持续刷新，不代表已经证实动图是某次卡顿的原因。
+
 ## 恢复会话后出现多套 HUD
 
 tmux-resurrect / continuum 可能把临时 HUD 分屏和历史画面一起保存。恢复后辅助进程未恢复时，留下的 shell 仍显示旧画面，再启动 Codex 就可能看到重复 HUD。

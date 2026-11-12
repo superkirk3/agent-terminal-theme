@@ -36,29 +36,66 @@ def folder_for(key):
     return folder if folder.is_relative_to(root.resolve()) and folder.is_dir() else None
 
 
+def pane_status(pane, metrics):
+    """Return visibility and cell size in one tmux query; detached panes can idle."""
+    if not pane or not os.environ.get('TMUX'): return True, metrics
+    fields = graphics.tmux('display-message', '-p', '-t', pane,
+        '#{window_active}|#{window_zoomed_flag}|#{pane_active}|#{session_attached}|'
+        '#{window_cell_width}|#{window_cell_height}').split('|')
+    if len(fields) != 6: return False, metrics
+    active, zoomed, focused, attached, cw, ch = fields
+    if cw.isdigit() and ch.isdigit() and int(cw) > 0 and int(ch) > 0:
+        metrics = int(cw), int(ch)
+    visible = (active == '1' and attached.isdigit() and int(attached) > 0
+               and (zoomed != '1' or focused == '1'))
+    return visible, metrics
+
+
+def write_stats(path, data):
+    if not path: return
+    temporary = Path(path+'.tmp')
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as stream: json.dump(data, stream)
+    temporary.replace(path)
+
+
 def paint(key_provider, seconds=0, stats='', bottom_padding=1, watch_socket=''):
     sys.stdout.buffer.write(STYLE+b'\x1b[2J\x1b[?25l')
     start = time.monotonic()
     previous = None
     metrics = (16, 32)
-    next_metrics = 0
+    next_status = next_stats = 0
+    visible = True
+    paused = None
     frames = 0
+    encoded_bytes = 0
+    key = dimensions = size = None
+
+    def report(hidden):
+        write_stats(stats, {'frames': frames, 'key': key, 'canvas': dimensions,
+                    'pane': [size.columns, size.lines] if size else None, 'cell': metrics,
+                    'bottom_padding': bottom_padding, 'paused': hidden, 'bytes': encoded_bytes})
+
     try:
         while not seconds or time.monotonic()-start < seconds:
             if watch_socket and not Path(watch_socket).exists():
                 break
-            size = os.get_terminal_size()
+            now = time.monotonic()
             pane = os.environ.get('TMUX_PANE', '')
+            if now >= next_status:
+                visible, metrics = pane_status(pane, metrics)
+                next_status = now+1
+            if not visible:
+                if paused is not True: report(True)
+                paused = True
+                time.sleep(.5)
+                continue
+            if paused is True: previous = None
+            paused = False
+            size = os.get_terminal_size()
             if size.lines != 5 or size.columns != 12:
                 graphics.tmux('resize-pane', '-t', pane, '-x', '12', '-y', '5')
                 size = os.get_terminal_size()
-            now = time.monotonic()
-            if now >= next_metrics:
-                values = graphics.tmux('display-message', '-p', '-t', pane,
-                    '#{window_cell_width} #{window_cell_height}').split()
-                if len(values) == 2 and all(v.isdigit() and int(v)>0 for v in values):
-                    metrics = tuple(map(int, values))
-                next_metrics = now+2
             key = key_provider()
             folder = folder_for(key)
             dimensions = canvas(size.columns, size.lines, *metrics, bottom_padding)
@@ -82,14 +119,11 @@ def paint(key_provider, seconds=0, stats='', bottom_padding=1, watch_socket=''):
                 sys.stdout.buffer.write(b'\x1b[1;1H'+raw)
                 sys.stdout.buffer.flush()
                 frames += 1
+                encoded_bytes += len(raw)
                 previous = identity
-                if stats:
-                    data = {'frames': frames, 'key': key, 'canvas': dimensions,
-                            'pane': [size.columns, size.lines], 'cell': metrics,
-                            'bottom_padding': bottom_padding}
-                    temporary = Path(stats+'.tmp')
-                    temporary.write_text(json.dumps(data))
-                    temporary.replace(stats)
+            if now >= next_stats:
+                report(False)
+                next_stats = now+1
             time.sleep(.2)
     except (KeyboardInterrupt, BrokenPipeError):
         pass

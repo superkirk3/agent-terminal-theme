@@ -24,6 +24,37 @@ spec.loader.exec_module(panel)
 
 
 class NativeTest(unittest.TestCase):
+    def test_hidden_avatar_does_no_frame_or_terminal_work_and_resumes(self):
+        class Output:
+            def __init__(self): self.buffer = io.BytesIO()
+        out = Output()
+        visibility = iter([(False, (16, 32)), (True, (16, 32))])
+        provider = unittest.mock.Mock(return_value='luffy/idle')
+        folder = ROOT/'assets/cast/luffy/idle'
+        def sleep(seconds):
+            if provider.called: raise KeyboardInterrupt
+        with patch.dict(os.environ, {'TMUX': 'test', 'TMUX_PANE': '%1'}), \
+             patch.object(sys, 'stdout', out), \
+             patch.object(native_avatar, 'pane_status', side_effect=lambda *a: next(visibility)), \
+             patch.object(native_avatar.time, 'monotonic', side_effect=iter([0, 0, 0, 1, 1])), \
+             patch.object(native_avatar.time, 'sleep', side_effect=sleep), \
+             patch.object(os, 'get_terminal_size', return_value=os.terminal_size((12, 5))) as get_size, \
+             patch.object(native_avatar.graphics, 'frame_at', return_value=folder/'00.png'), \
+             patch.object(native_avatar, 'render_frame', return_value=b'sixel-frame') as render:
+            native_avatar.paint(provider)
+        self.assertEqual(provider.call_count, 1)
+        self.assertEqual(get_size.call_count, 1)
+        self.assertEqual(render.call_count, 1)
+        self.assertEqual(out.buffer.getvalue().count(b'sixel-frame'), 1)
+
+    def test_visibility_tracks_own_window_attachment_and_zoom(self):
+        with patch.dict(os.environ, {'TMUX': 'test'}):
+            for value, expected in (('1|0|0|1|16|32', True), ('0|0|0|1|16|32', False),
+                                    ('1|0|0|0|16|32', False), ('1|1|0|1|16|32', False),
+                                    ('1|1|1|1|16|32', True)):
+                with patch.object(native_avatar.graphics, 'tmux', return_value=value):
+                    self.assertEqual(native_avatar.pane_status('%1', (10, 20)), (expected, (16, 32)))
+
     def test_all_animation_frames_have_valid_indexed_data(self):
         for path in (ROOT/'assets/cast').glob('*/*/*.png'):
             with self.subTest(frame=path.relative_to(ROOT)):
