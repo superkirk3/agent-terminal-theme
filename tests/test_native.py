@@ -147,13 +147,151 @@ class NativeTest(unittest.TestCase):
                  patch.object(panel.counters, 'current_state', return_value=state), \
                  patch.object(panel.time, 'sleep', side_effect=KeyboardInterrupt):
                 panel.main()
-            self.assertEqual(json.loads(Path(target).read_text()), {'key': 'luffy/idle'})
+            self.assertEqual(json.loads(Path(target).read_text()), {'key': 'luffy/idle', 'busy': False})
         raw = out.buffer.getvalue()
         self.assertNotIn(b'\x1bP', raw)
         self.assertNotIn(b'2026', raw)
         self.assertFalse(any(0x2800 <= ord(c) <= 0x28ff for c in raw.decode()))
         for row in range(1, 6):
             self.assertIn(f'\x1b[{row};1H'.encode(), raw)
+
+    def test_client_mode_adapts_to_sixel_kitty_and_mixed_clients(self):
+        cases = [
+            ('$1|on', '10|100||256,RGB,sixel|attached,focused|2000', 'sixel'),
+            ('$1|on', '10|100|rex 0.1.0-preview.25|256,RGB|attached,focused|2000', 'kitty'),
+            ('$1|all', '10|100|ghostty 1.2.0|256,RGB|attached,focused|2000', 'kitty'),
+            ('$1|off', '10|100|rex 0.1.0-preview.25|256,RGB|attached,focused|2000', 'ansi'),
+            # Simultaneously active mixed clients fall back safely to ANSI.
+            ('$1|on', '10|100||256,RGB,sixel|attached,focused|2000\n11|101|rex 0.1.0-preview.25|256,RGB|attached,focused|2001', 'ansi'),
+            # Idle Windows Terminal in the background must not block active Rex Kitty graphics.
+            ('$1|on', '10|100||256,RGB,sixel|attached|1000\n11|101|rex 0.1.0-preview.25|256,RGB|attached,focused|2000', 'kitty'),
+            # Active Windows Terminal overrides an older Rex client with stale focus flag.
+            ('$1|on', '10|100||256,RGB,sixel|attached,focused|3000\n11|101|rex 0.1.0-preview.25|256,RGB|attached,focused|2000', 'sixel'),
+            # Within the 5s window, the solely focused client wins immediately.
+            ('$1|on', '10|100||256,RGB,sixel|attached|2000\n11|101|rex 0.1.0-preview.25|256,RGB|attached,focused|2002', 'kitty'),
+        ]
+        with patch.dict(os.environ, {'TMUX': 'test'}):
+            for info, clients, expected in cases:
+                with self.subTest(info=info, clients=clients):
+                    def fake_tmux(*args):
+                        return info if args[0] == 'display-message' else clients
+                    with patch.object(native_avatar.graphics, 'tmux', side_effect=fake_tmux):
+                        self.assertEqual(native_avatar.client_mode('%1'), expected)
+
+    def test_paint_kitty_and_ansi_modes_avoid_sixel_and_clean_up(self):
+        real_folder = ROOT/'assets/cast/luffy/idle'
+        for mode, clients in (('kitty', (('10', '100', 'rex 0.1.0', '256,RGB'),)),
+                              ('ansi', (('10', '100', '', 'sixel'), ('11', '101', 'rex 0.1.0', 'RGB')))):
+            with self.subTest(mode=mode):
+                clock = SimpleNamespace(now=100.)
+                class Output:
+                    def __init__(self): self.buffer = io.BytesIO()
+                out, reports = Output(), []
+                def sleep(seconds): clock.now += seconds
+                with patch.dict(os.environ, {'TMUX': 'test', 'TMUX_PANE': '%7'}), \
+                     patch.object(sys, 'stdout', out), \
+                     patch.object(native_avatar, 'pane_status',
+                                  side_effect=lambda *a: (clock.now < 101.5, (16, 32), None)), \
+                     patch.object(native_avatar, 'client_state', return_value=(mode, clients)), \
+                     patch.object(native_avatar.time, 'monotonic', side_effect=lambda: clock.now), \
+                     patch.object(native_avatar.time, 'time', side_effect=lambda: clock.now), \
+                     patch.object(native_avatar.time, 'sleep', side_effect=sleep), \
+                     patch.object(os, 'get_terminal_size', return_value=os.terminal_size((12, 5))), \
+                     patch.object(native_avatar, 'folder_for', return_value=real_folder), \
+                     patch.object(native_avatar, 'render_frame',
+                                  side_effect=AssertionError('SIXEL must not run in non-SIXEL mode')), \
+                     patch.object(native_avatar, 'write_stats',
+                                  side_effect=lambda path, data: reports.append(dict(data))):
+                    native_avatar.paint(lambda: 'luffy/idle', seconds=2.5)
+                raw = out.buffer.getvalue()
+                self.assertNotIn(b'\x1bPq', raw)
+                self.assertEqual(reports[-1]['mode'], mode)
+                if mode == 'kitty':
+                    self.assertIn(b'\x1bPtmux;\x1b\x1b_G', raw)
+                    self.assertIn('\U0010eeee'.encode(), raw)
+                    self.assertIn(b'a=d,d=I,i=', raw)
+                else:
+                    self.assertNotIn(b'\x1bPtmux;', raw)
+                    self.assertIn(b'\x1b[1;2H', raw)
+
+    def test_unattended_session_draws_once_then_pauses_until_activity(self):
+        # Activity is 300s old initially (clock starts at 100), then user interacts at clock=103.
+        result = self.run_avatar(
+            lambda now: (True, (16, 32), -200 if now < 103 else int(now) - 10),
+            duration=5,
+        )
+        self.assertTrue(any(r['pause_reason'] == 'idle' for r in result.reports))
+        # Only 1 initial frame drawn while idle, then resumes once activity advances.
+        idle_draws = [t for t in result.draws if t < 103]
+        active_draws = [t for t in result.draws if t >= 103]
+        self.assertEqual(len(idle_draws), 1)
+        self.assertTrue(active_draws)
+
+    def test_kitty_mode_clears_pane_background_and_updates_while_idle(self):
+        real_folder = ROOT / 'assets/cast/luffy/idle'
+        keys = ['luffy/idle', 'luffy/done']
+        clock = SimpleNamespace(now=100.)
+        class Output:
+            def __init__(self): self.buffer = io.BytesIO()
+        out, reports, style_calls = Output(), [], []
+        def sleep(seconds): clock.now += seconds
+        def provider():
+            return keys[0] if clock.now < 101.5 else keys[1]
+        with patch.dict(os.environ, {'TMUX': 'test', 'TMUX_PANE': '%7'}), \
+             patch.object(sys, 'stdout', out), \
+             patch.object(native_avatar, 'pane_status', return_value=(True, (16, 32), -200)), \
+             patch.object(native_avatar, 'client_state', return_value=('kitty', (('1', '1', 'rex'),))), \
+             patch.object(native_avatar, '_sync_pane_style', side_effect=lambda p, m: style_calls.append((p, m))), \
+             patch.object(native_avatar.time, 'monotonic', side_effect=lambda: clock.now), \
+             patch.object(native_avatar.time, 'time', side_effect=lambda: clock.now), \
+             patch.object(native_avatar.time, 'sleep', side_effect=sleep), \
+             patch.object(os, 'get_terminal_size', return_value=os.terminal_size((12, 5))), \
+             patch.object(native_avatar, 'folder_for', return_value=real_folder), \
+             patch.object(native_avatar, 'write_stats', side_effect=lambda path, data: reports.append(dict(data))):
+            native_avatar.paint(provider, seconds=2.5)
+        self.assertEqual(style_calls, [('%7', 'kitty')])
+        self.assertGreaterEqual(reports[-1]['frames'], 2)
+        self.assertNotIn(b'48;2;40;44;52', out.buffer.getvalue())
+        self.assertNotIn(b'a=f,', out.buffer.getvalue())
+        self.assertNotIn(b'a=a,', out.buffer.getvalue())
+
+    def test_rex_kitty_mode_cycles_placeholder_ids_while_active(self):
+        real_folder = ROOT / 'assets/cast/haikyu/talk'
+        clock = SimpleNamespace(now=100.)
+        class Output:
+            def __init__(self): self.buffer = io.BytesIO()
+        out = Output()
+        def sleep(seconds): clock.now += seconds
+        with patch.dict(os.environ, {'TMUX': 'test', 'TMUX_PANE': '%9'}), \
+             patch.object(sys, 'stdout', out), \
+             patch.object(native_avatar, 'pane_status', side_effect=lambda *a: (True, (16, 32), int(clock.now) - 5)), \
+             patch.object(native_avatar, 'client_state', return_value=('kitty', (('1', '1', 'rex 0.1.0'),))), \
+             patch.object(native_avatar, '_sync_pane_style'), \
+             patch.object(native_avatar.time, 'monotonic', side_effect=lambda: clock.now), \
+             patch.object(native_avatar.time, 'time', side_effect=lambda: clock.now), \
+             patch.object(native_avatar.time, 'sleep', side_effect=sleep), \
+             patch.object(os, 'get_terminal_size', return_value=os.terminal_size((12, 5))), \
+             patch.object(native_avatar, 'folder_for', return_value=real_folder), \
+             patch.object(native_avatar, 'write_stats'):
+            native_avatar.paint(lambda: 'haikyu/talk', seconds=1.6)
+        raw = out.buffer.getvalue()
+        self.assertNotIn(b'a=f,', raw)
+        self.assertNotIn(b'a=a,', raw)
+        base = native_avatar._kitty_id('%9')
+        # Bank 1 IDs (base + 8 + i) should appear in RGB placeholder rows across ticks.
+        seen_ids = set()
+        for idx in range(8):
+            iid = base + 8 + idx
+            r, g, b = iid.to_bytes(3, 'big')
+            if f'\x1b[38;2;{r};{g};{b}m'.encode() in raw:
+                seen_ids.add(iid)
+        self.assertGreaterEqual(len(seen_ids), 2)
+
+    def test_sixel_static_only_on_tmux_3_6(self):
+        with patch.dict(os.environ, {'TMUX': 'test'}):
+            for ver, expected in (('3.6', True), ('3.6a', True), ('3.6b', False), ('3.7', False), ('3.5a', False)):
+                with patch.object(native_avatar.graphics, 'tmux', return_value=ver):
+                    self.assertEqual(native_avatar._sixel_static_only(), expected, ver)
 
 
 if __name__ == '__main__':

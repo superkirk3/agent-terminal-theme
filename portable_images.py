@@ -3,6 +3,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -41,13 +42,131 @@ def terminal_kind():
             name = saved.partition('=')[2].lower()
     if os.environ.get('WT_SESSION'):
         return 'windowsterminal'
-    return name
+    if name:
+        return 'iterm.app' if name == 'iterm2' else name
+    term = os.environ.get('TERM', '').lower()
+    if os.environ.get('REX_BLOCK') or os.environ.get('REX_SESSION'):
+        return 'rex'
+    if os.environ.get('GHOSTTY_RESOURCES_DIR') or term == 'xterm-ghostty':
+        return 'ghostty'
+    if os.environ.get('KITTY_WINDOW_ID') or term == 'xterm-kitty':
+        return 'kitty'
+    if os.environ.get('LC_TERMINAL', '').lower() == 'iterm2' or os.environ.get('ITERM_SESSION_ID'):
+        return 'iterm.app'
+    if os.environ.get('WEZTERM_PANE'):
+        return 'wezterm'
+    return ''
+
+
+def terminal_version(env=None):
+    source = os.environ if env is None else env
+    return (source.get('AGENT_THEME_TERM_VERSION')
+            or source.get('TERM_PROGRAM_VERSION')
+            or source.get('LC_TERMINAL_VERSION')
+            or '')
 
 
 def wrap(payload, layers=1):
     for _ in range(layers):
         payload = b'\x1bPtmux;' + payload.replace(b'\x1b', b'\x1b\x1b') + b'\x1b\\'
     return payload
+
+
+def supports_kitty_cells(version):
+    name = version.lower().strip()
+    if re.match(r'(?:rex|kitty|ghostty)(?:\s|$)', name):
+        return True
+    match = re.match(r'(?:iterm2|iterm\.app)\s+(\d+)\.(\d+)\.(\d+)', name)
+    return bool(match and tuple(map(int, match.groups())) >= (3, 7, 3))
+
+
+def client_supports_kitty(client_termtype, env=None, allow_env_fallback=False):
+    if client_termtype and client_termtype.strip():
+        return supports_kitty_cells(client_termtype)
+    if not allow_env_fallback:
+        return False
+    source = os.environ if env is None else env
+    kind = (source.get('AGENT_THEME_TERMINAL') or '').lower()
+    if kind in ('rex', 'kitty', 'ghostty'):
+        return True
+    if kind in ('iterm.app', 'iterm2'):
+        return supports_kitty_cells('iterm2 ' + terminal_version(source))
+    return False
+
+
+def client_needs_frame_cycling(client_termtype, env=None, allow_env_fallback=False):
+    """True for Kitty-placeholder terminals that ignore a=f/a=a animations (e.g. Rex)."""
+    name = (client_termtype or '').lower().strip()
+    if name:
+        return bool(re.match(r'rex(?:\s|$)', name))
+    if not allow_env_fallback:
+        return False
+    source = os.environ if env is None else env
+    return (source.get('AGENT_THEME_TERMINAL') or '').lower() == 'rex'
+
+
+def pane_visibility_and_session(pane, socket=None):
+    value = tmux('display-message', '-p', '-t', pane,
+                 '#{window_active}|#{window_zoomed_flag}|#{pane_active}|#{session_attached}|#{session_id}',
+                 socket=socket)
+    parts = value.split('|')
+    if len(parts) != 5:
+        return False, ''
+    visible = (parts[0] == '1' and parts[3].isdigit() and int(parts[3]) > 0
+               and (parts[1] != '1' or parts[2] == '1'))
+    return visible, parts[4]
+
+
+ACTIVE_CLIENT_WINDOW = 5
+
+
+def parse_clients(raw):
+    """Parse tmux list-clients rows into (pid, created, termtype, features, flags, activity)."""
+    records = []
+    for line in raw.splitlines():
+        parts = line.split('|', 5)
+        if len(parts) == 6:
+            pid, created, termtype, features, flags, act = parts
+            activity = int(act) if act.isdigit() else 0
+            records.append((pid, created, termtype, features, flags, activity))
+        elif len(parts) == 4:
+            pid, created, termtype, features = parts
+            records.append((pid, created, termtype, features, '', 0))
+        elif len(parts) == 3:
+            pid, created, termtype = parts
+            records.append((pid, created, termtype, '', '', 0))
+    return tuple(sorted(records))
+
+
+def select_active_clients(records):
+    """Narrow mixed multi-client sessions to the client(s) currently in use.
+
+    An idle background client (such as an unfocused Windows Terminal window
+    left attached to a WSL tmux session while the user works in Rex) must not
+    downgrade the active terminal's graphics to ANSI.
+    """
+    if len(records) <= 1:
+        return tuple(records)
+    latest = max(r[5] for r in records)
+    recent = [r for r in records if latest - r[5] <= ACTIVE_CLIENT_WINDOW]
+    if len(recent) == 1:
+        return tuple(recent)
+    focused = [r for r in recent if 'focused' in r[4].split(',')]
+    if focused and len(focused) < len(recent):
+        return tuple(focused)
+    return tuple(recent)
+
+
+def attached_clients(pane='', socket=None, session=''):
+    if not session and pane:
+        session = tmux('display-message', '-p', '-t', pane, '#{session_id}', socket=socket)
+        if not session:
+            return ()
+    args = ['list-clients', *(['-t', session] if session else []), '-F',
+            '#{client_pid}|#{client_created}|#{client_termtype}|'
+            '#{client_termfeatures}|#{client_flags}|#{client_activity}']
+    active = select_active_clients(parse_clients(tmux(*args, socket=socket)))
+    return tuple((c[0], c[1], c[2]) for c in active)
 
 
 def cell_size(socket=None, pane='', terminal='windowsterminal'):
@@ -94,17 +213,28 @@ def position(payload, row, col, layers=1, clear=False, sync=False):
     return wrap(prefix + f'\x1b[{row};{col}H'.encode() + payload + suffix, layers)
 
 
+_FRAME_CACHE = {}
+
+
 def frame_at(folder, now):
-    frames = sorted(folder.glob('*.png'))
+    key = str(folder)
+    cached = _FRAME_CACHE.get(key)
+    if cached is None:
+        frames = [p for p in sorted(folder.glob('*.png')) if not p.name.startswith('.')]
+        if not frames:
+            return None
+        try:
+            gaps = json.loads((folder/'meta.json').read_text())['gaps']
+            if len(gaps) != len(frames) or not all(g > 0 for g in gaps):
+                raise ValueError('invalid gaps')
+        except (OSError, ValueError, KeyError, TypeError):
+            gaps = [120] * len(frames)
+        cached = (frames, gaps, sum(gaps))
+        _FRAME_CACHE[key] = cached
+    frames, gaps, total = cached
     if not frames:
         return None
-    try:
-        gaps = json.loads((folder/'meta.json').read_text())['gaps']
-        if len(gaps) != len(frames) or not all(g > 0 for g in gaps):
-            raise ValueError('invalid gaps')
-    except (OSError, ValueError, KeyError, TypeError):
-        gaps = [120] * len(frames)
-    tick = (now * 1000) % sum(gaps)
+    tick = (now * 1000) % total
     for frame, gap in zip(frames, gaps):
         if tick < gap:
             return frame

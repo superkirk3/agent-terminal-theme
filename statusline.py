@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Portable Claude Code status line for macOS and WSL."""
+"""Portable AI CLI status line for Claude Code, Codex, Copilot, and Antigravity (agy)."""
 
-import base64
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import json
 import os
 from pathlib import Path
-import random
 import re
 import subprocess
 import sys
@@ -22,23 +23,30 @@ import theme_sessions
 RESET = "\x1b[0m"
 BOLD = "\x1b[1m"
 ITALIC = "\x1b[3m"
-# Mecha HUD palette: steel frame, cyan telemetry, amber caution, red alert.
+# Refined dark editorial palette: crisp off-white ink, airy slate neutrals, soft luminous accents.
 PALETTE = {
-    "text": (226, 234, 252),
-    "muted": (118, 132, 168),
-    "label": (104, 146, 214),
-    "frame": (58, 78, 116),
-    "dark": (38, 48, 70),
-    "ink": (14, 16, 26),
-    "cyan": (0, 229, 255),
-    "blue": (64, 156, 255),
-    "green": (72, 245, 160),
-    "amber": (255, 190, 40),
-    "orange": (255, 132, 32),
-    "red": (255, 64, 96),
-    "accent": (255, 132, 32),  # replaced by the cast character's colour
-    "accent_dim": (137, 75, 31),
+    "text": (238, 241, 248),
+    "subtext": (172, 182, 204),
+    "muted": (114, 126, 152),
+    "dim": (82, 92, 114),
+    "label": (124, 146, 184),
+    "frame": (64, 73, 94),
+    "dark": (52, 60, 78),
+    "surface": (26, 30, 41),
+    "surface_hi": (36, 42, 56),
+    "ink": (14, 17, 25),
+    "cyan": (104, 212, 248),
+    "blue": (138, 180, 248),
+    "green": (102, 224, 168),
+    "amber": (248, 200, 112),
+    "orange": (245, 160, 96),
+    "red": (246, 122, 144),
+    "accent": (245, 160, 96),       # harmonized per cast character
+    "accent_dim": (108, 98, 108),   # delicate accent-tinted hairline border
+    "accent_tint": (40, 34, 38),    # soft tonal container for accent badges
 }
+_BLOCKS = (" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█")
+_SPINNER = ("◐", "◓", "◑", "◒")
 QUOTE_PAIRS = (
     ("Believe it!", "说到做到，这就是我的忍道！"),
     ("I'll become Hokage!", "总有一天，我要成为火影！"),
@@ -70,6 +78,7 @@ ANIMATIONS = {
     **{f"{mood}-idle": (f"{mood}-idle",) for mood in ("happy", "calm", "frenzy", "rage")},
 }
 ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+_ESCAPE_SPLIT = re.compile(r"(\x1b\[[0-9;]*m)")
 HEAT = ("cyan", "cyan", "green", "amber", "red")
 SCAN = (0, 1, 2, 3, 4, 3, 2, 1)
 MARKER = "UZUMAKI·NARUTO"
@@ -78,8 +87,8 @@ AVATAR = (10, 5)
 PENDING_IMAGE = []
 PENDING_UPLOADS = []
 PORTRAIT = []
-# Kitty graphics via Unicode placeholders (Ghostty, kitty): upload once, then
-# print placeholder text; tmux moves it like any other text.
+# Kitty graphics via Unicode placeholders (Ghostty, kitty, Rex, iTerm2 >= 3.7.3):
+# upload once, then print placeholder text; tmux moves it like any other text.
 KITTY_PLACEHOLDER = "\U0010EEEE"
 KITTY_DIACRITICS = (0x0305, 0x030D, 0x030E, 0x0310, 0x0312)  # values 0-4
 # Claude Code drops to 256 colours inside tmux, so an image id is a 256-colour
@@ -105,11 +114,62 @@ CAST_ACTIVE = 300  # sessions seen this recently keep their character to themsel
 WAIT_RE = re.compile(r"❯\s*1\.\s*Yes|\bDo you (want|trust)\b|enter to select", re.I)
 _CAST, _KEYS = [], []
 _GIT_CACHE = {}
+_ANIM_CACHE = {}
+_PORTRAIT_CACHE = {}
+_TRANSCRIPT_CACHE = {}
+_TTY_CACHE = []
+
+
+def _uid():
+    return os.getuid() if hasattr(os, "getuid") else 0
+
+
+def _cache_dir():
+    directory = Path(tempfile.gettempdir()) / f"agent-theme-cache-{_uid()}"
+    try:
+        directory.mkdir(mode=0o700, exist_ok=True)
+        return directory
+    except OSError:
+        return None
+
+
+def _read_disk_cache(name, max_age):
+    directory = _cache_dir()
+    if directory is None:
+        return None
+    target = directory / name
+    try:
+        st = target.stat()
+        if time.time() - st.st_mtime > max_age:
+            return None
+        return json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _write_disk_cache(name, value):
+    directory = _cache_dir()
+    if directory is None:
+        return
+    target = directory / name
+    try:
+        with tempfile.NamedTemporaryFile("w", dir=directory, prefix=".tmp-",
+                                         encoding="utf-8", delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(value, stream)
+        temporary.replace(target)
+        target.chmod(0o600)
+    except OSError:
+        pass
 
 
 def width(text):
-    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1
-               for c in ESCAPE.sub("", text))
+    plain = ESCAPE.sub("", text)
+    if plain.isascii():
+        return len(plain)
+    return sum(0 if unicodedata.combining(c) else
+               2 if unicodedata.east_asian_width(c) in "WF" else 1
+               for c in plain)
 
 
 def clip(text, limit):
@@ -117,19 +177,33 @@ def clip(text, limit):
         return ""
     if width(text) <= limit:
         return text
-    out = ""
+    out = []
     used = 0
-    for part in re.split(r"(\x1b\[[0-9;]*m)", text):
-        if ESCAPE.fullmatch(part):
-            out += part
+    for part in _ESCAPE_SPLIT.split(text):
+        if not part:
             continue
+        if ESCAPE.fullmatch(part):
+            out.append(part)
+            continue
+        if part.isascii():
+            room = limit - 1 - used
+            if len(part) <= room:
+                out.append(part)
+                used += len(part)
+                continue
+            if room > 0:
+                out.append(part[:room])
+            out.append("…" + RESET)
+            return "".join(out)
         for c in part:
-            cell_width = 2 if unicodedata.east_asian_width(c) in "WF" else 1
+            cell_width = 0 if unicodedata.combining(c) else (
+                2 if unicodedata.east_asian_width(c) in "WF" else 1)
             if used + cell_width > limit - 1:
-                return out + "…" + RESET
-            out += c
+                out.append("…" + RESET)
+                return "".join(out)
+            out.append(c)
             used += cell_width
-    return out
+    return "".join(out)
 
 
 def number(value):
@@ -156,8 +230,32 @@ def countdown(reset_at, now):
         return ""
     left = max(0, int(seconds - now))
     if left >= 86400:
-        return f"T-{left // 86400}D{left % 86400 // 3600:02d}H"
-    return f"T-{left // 3600:02d}:{left % 3600 // 60:02d}"
+        days = left // 86400
+        hours = (left % 86400) // 3600
+        return f"{days}d {hours:02d}h"
+    hours = left // 3600
+    mins = (left % 3600) // 60
+    return f"{hours}h {mins:02d}m" if hours else f"{mins}m"
+
+
+def _mix(a, b, ratio):
+    return tuple(round(a[i] * ratio + b[i] * (1 - ratio)) for i in range(3))
+
+
+def _harmonize_accent(raw):
+    """Keep every character accent luminous yet balanced on dark terminals."""
+    r, g, b = raw
+    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    if lum < 138:
+        raw = _mix((238, 243, 252), raw, (138 - lum) / 215)
+    elif lum > 224:
+        raw = _mix((218, 226, 242), raw, 0.14)
+    return raw
+
+
+def _tonal_bg(color, strength=0.17):
+    """Whisper-soft tonal container tint over deep slate."""
+    return _mix(color, (20, 24, 34), strength)
 
 
 def rgb(text, value, enabled, bg=None, bold=False):
@@ -169,13 +267,14 @@ def rgb(text, value, enabled, bg=None, bold=False):
     return (BOLD if bold else "") + code + text + RESET
 
 
-def chip(text, tone, enabled):
-    """Slanted badge drawn with Powerline wedges."""
+def chip(text, tone, enabled, icon="", bold=True):
+    """Clean tonal badge: delicate tinted dark surface with crisp luminous text."""
+    label = f"{icon}{text}"
     if not enabled:
-        return f"[{text}]"
-    bg = PALETTE[tone]
-    return (rgb("\ue0ba", bg, enabled) + rgb(f" {text} ", PALETTE["ink"], enabled, bg, True) +
-            rgb("\ue0bc", bg, enabled))
+        return f"[{label}]"
+    fg = PALETTE[tone]
+    bg = PALETTE["accent_tint"] if tone == "accent" else _tonal_bg(fg, 0.18)
+    return rgb(f" {label} ", fg, enabled, bg, bold)
 
 
 def level_color(pct):
@@ -185,7 +284,7 @@ def level_color(pct):
 
 
 def heat(position):
-    # Blend across HEAT so a fuller gauge reaches warmer colors.
+    # Subtle luminance lift across HEAT without harsh rainbow bands.
     scaled = min(1, max(0, position)) * (len(HEAT) - 1)
     low = int(scaled)
     high = min(low + 1, len(HEAT) - 1)
@@ -194,32 +293,97 @@ def heat(position):
 
 
 def segment_glyph():
-    """Gauge segment: Meslo's ▮ has side gaps; Maple Mono (WezTerm) lacks ▮,
-    and its fallback fills the cell, so use ▪ there."""
-    glyph = os.environ.get("CLAUDE_STATUSLINE_SEGMENT")
-    if glyph:
-        return glyph
-    return "▪" if outer_terminal() == "wezterm" else "▮"
+    """Optional user override for segmented gauges via CLAUDE_STATUSLINE_SEGMENT."""
+    return os.environ.get("CLAUDE_STATUSLINE_SEGMENT", "")
 
 
-def gauge(pct, enabled, cells=24, pace=None, tone=None):
-    filled = 0 if pct is None else min(cells, max(0, round(pct * cells / 100)))
-    if pct:
-        filled = max(1, filled)
+def gauge(pct, enabled, cells=16, pace=None, tone=None):
+    """High-resolution 8-step sub-cell progress bar on a clean tonal track."""
     if not enabled:
+        filled = 0 if pct is None else min(cells, max(1 if pct > 0 else 0, round(pct * cells / 100)))
         return "[" + "#" * filled + "-" * (cells - filled) + "]"
-    pace_cell = None if pace is None else min(cells - 1, max(0, int(pace * cells / 100)))
-    glyph = segment_glyph()
-    parts = [rgb("▕", PALETTE["frame"], enabled)]
+    custom = segment_glyph()
+    if custom:
+        filled = 0 if pct is None else min(cells, max(1 if pct > 0 else 0, round(pct * cells / 100)))
+        fill_col = PALETTE[tone or level_color(pct)]
+        return "".join(rgb(custom, fill_col if i < filled else PALETTE["dark"], enabled)
+                       for i in range(cells))
+    if pct is None:
+        return rgb("─" * cells, PALETTE["dark"], enabled)
+    fill_tone = tone or level_color(pct)
+    base_col = PALETTE[fill_tone]
+    tip_col = _mix((248, 250, 255), base_col, 0.24)
+    track_bg = PALETTE["surface"]
+    eighths = min(cells * 8, max(1 if pct > 0 else 0, round(pct * cells * 8 / 100)))
+    full = eighths // 8
+    rem = eighths % 8
+    pace_cell = (None if (pace is None or pace < 2 or pace > 98 or cells < 4)
+                 else min(cells - 2, max(1, int(pace * cells / 100))))
+    parts = []
     for i in range(cells):
-        if pct is not None and i == pace_cell:
-            color = PALETTE["text"]
-        elif i < filled:
-            color = PALETTE[tone] if tone else heat(i / max(1, cells - 1))
+        if i == pace_cell and pct is not None:
+            fg = PALETTE["text"]
+            bg = base_col if i < full else track_bg
+            parts.append(rgb("│", fg, enabled, bg))
+        elif i < full:
+            col = tip_col if (i == full - 1 and rem == 0 and full > 1) else base_col
+            parts.append(rgb("█", col, enabled, track_bg))
+        elif i == full and rem > 0:
+            parts.append(rgb(_BLOCKS[rem], tip_col, enabled, track_bg))
         else:
-            color = PALETTE["dark"]
-        parts.append(rgb(glyph, color, enabled))
-    parts.append(rgb("▏", PALETTE["frame"], enabled))
+            parts.append(rgb(" ", PALETTE["muted"], enabled, track_bg))
+    return "".join(parts)
+
+
+def hairline_bar(pct, enabled, cells=18, pace=None, tone=None):
+    """Sleek 2x-resolution hairline track (━ / ╸ / ─) for minimal, card, and glass layouts."""
+    if not enabled:
+        filled = 0 if pct is None else min(cells, max(1 if pct > 0 else 0, round(pct * cells / 100)))
+        return "[" + "#" * filled + "-" * (cells - filled) + "]"
+    if pct is None:
+        return rgb("─" * cells, PALETTE["dark"], enabled)
+    col = PALETTE[tone or level_color(pct)]
+    tip = _mix((248, 250, 255), col, 0.28)
+    halves = min(cells * 2, max(1 if pct > 0 else 0, round(pct * cells * 2 / 100)))
+    full = halves // 2
+    half = halves % 2
+    pace_cell = (None if (pace is None or pace < 2 or pace > 98 or cells < 4)
+                 else min(cells - 2, max(1, int(pace * cells / 100))))
+    parts = []
+    for i in range(cells):
+        if i == pace_cell:
+            parts.append(rgb("┼" if i < full else "╵", PALETTE["subtext"], enabled))
+        elif i < full:
+            c = tip if (i == full - 1 and not half and full > 1) else col
+            parts.append(rgb("━", c, enabled))
+        elif i == full and half:
+            parts.append(rgb("╸", tip, enabled))
+        else:
+            parts.append(rgb("─", PALETTE["dark"], enabled))
+    return "".join(parts)
+
+
+def pill_bar(pct, enabled, cells=16, pace=None, tone=None):
+    """Crisp geometric segment bar (▰ / ▱) for pill, scoreboard, and cyber layouts."""
+    if not enabled:
+        filled = 0 if pct is None else min(cells, max(1 if pct > 0 else 0, round(pct * cells / 100)))
+        return "[" + "#" * filled + "-" * (cells - filled) + "]"
+    if pct is None:
+        return rgb("▱" * cells, PALETTE["dark"], enabled)
+    col = PALETTE[tone or level_color(pct)]
+    tip = _mix((248, 250, 255), col, 0.24)
+    filled = min(cells, max(1 if pct > 0 else 0, round(pct * cells / 100)))
+    pace_cell = (None if (pace is None or pace < 2 or pace > 98 or cells < 4)
+                 else min(cells - 2, max(1, int(pace * cells / 100))))
+    parts = []
+    for i in range(cells):
+        if i == pace_cell:
+            parts.append(rgb("│", PALETTE["subtext"], enabled))
+        elif i < filled:
+            c = tip if (i == filled - 1 and filled > 1) else col
+            parts.append(rgb("▰", c, enabled))
+        else:
+            parts.append(rgb("▱", PALETTE["dark"], enabled))
     return "".join(parts)
 
 
@@ -296,10 +460,11 @@ def choose_character(cast, session, cwd, now, pinned=None):
         return pinned
     names = list(cast)
     key = session or cwd or "default"
-    registry = Path(tempfile.gettempdir()) / f"claude-cast-{os.getuid()}.json"
+    registry = Path(tempfile.gettempdir()) / f"claude-cast-{_uid()}.json"
     try:
         with open(registry, "a+", encoding="utf-8") as stream:
-            fcntl.flock(stream, fcntl.LOCK_EX)
+            if fcntl is not None:
+                fcntl.flock(stream, fcntl.LOCK_EX)
             stream.seek(0)
             try:
                 seen = json.loads(stream.read() or "{}")
@@ -310,6 +475,7 @@ def choose_character(cast, session, cwd, now, pinned=None):
             if key in seen:
                 name = seen[key][0]
             else:
+                import random
                 busy = {v[0] for k, v in seen.items() if now - v[1] < CAST_ACTIVE}
                 name = random.choice([n for n in names if n not in busy] or names)
             seen[key] = [name, now]
@@ -327,16 +493,24 @@ def rex_status():
     Claude Code reports its own state (blocked on a permission, error, ...)
     when the terminal answers the 7501 probe, and Rex stores it per block.
     """
-    if not os.environ.get("REX_BLOCK"):
+    block = os.environ.get("REX_BLOCK")
+    if not block:
         return None
+    cache_name = f"rex-{zlib.crc32(block.encode()):08x}.json"
+    cached = _read_disk_cache(cache_name, 1.5)
+    if isinstance(cached, dict) and "record" in cached:
+        return cached["record"]
     try:
         out = subprocess.run(["rex", "block", "call", "program_status"], capture_output=True,
-                             text=True, timeout=0.5, check=True).stdout
+                             text=True, timeout=0.15, check=True).stdout
         records = json.loads(out).get("records") or []
     except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        _write_disk_cache(cache_name, {"record": None})
         return None
     root = [r for r in records if isinstance(r, dict) and not r.get("id")]
-    return root[0] if root else None
+    result = root[0] if root else None
+    _write_disk_cache(cache_name, {"record": result})
+    return result
 
 
 def waiting_for_user():
@@ -383,12 +557,137 @@ def cast_state(state, records, age, levels):
     return "sleep" if age > 600 else "idle"
 
 
+_CAST_STATES_CACHE = {}
+
+
 def cast_animation(character, wanted):
     """First state with built frames, following CAST_FALLBACK."""
+    available = _CAST_STATES_CACHE.get(character)
+    if available is None:
+        base = CAST_DIR / character
+        available = {state for state in CAST_STATES
+                     if any(not p.name.startswith(".") for p in (base / state).glob("*.png"))}
+        _CAST_STATES_CACHE[character] = available
     for state in (wanted, *CAST_FALLBACK.get(wanted, ())):
-        if any((CAST_DIR / character / state).glob("*.png")):
+        if state in available:
             return state
     return None
+
+
+def _transcript_summary(path):
+    """Cached tail analysis keyed by file identity, mtime_ns and size."""
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    sig = [st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size]
+    age = max(0.0, time.time() - st.st_mtime)
+    mem = _TRANSCRIPT_CACHE.get(path)
+    if mem and mem[0] == sig:
+        return mem[1], age
+    cache_name = f"tr-{zlib.crc32(str(path).encode()):08x}.json"
+    disk = _read_disk_cache(cache_name, 300)
+    if isinstance(disk, dict) and disk.get("sig") == sig and isinstance(disk.get("summary"), dict):
+        _TRANSCRIPT_CACHE[path] = (sig, disk["summary"])
+        return disk["summary"], age
+    try:
+        with open(path, "rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            end = stream.tell()
+            tail_start = max(0, end - 128 * 1024)
+            stream.seek(tail_start)
+            raw_tail = stream.read()
+            lines = raw_tail.splitlines()
+            if tail_start > 0:
+                lines = lines[1:]
+            records = []
+            for line in lines[-40:]:
+                try:
+                    item = json.loads(line)
+                    if isinstance(item, dict) and not item.get("isSidechain"):
+                        records.append(item)
+                except (ValueError, UnicodeDecodeError):
+                    pass
+            perm_text = raw_tail.decode("utf-8", "replace")
+            found = re.findall(r'"permissionMode":\s*"([A-Za-z]+)"', perm_text)
+            if not found and tail_start > 0:
+                stream.seek(max(0, end - 1024 * 1024))
+                bigger = stream.read(tail_start - max(0, end - 1024 * 1024)).decode("utf-8", "replace")
+                found = re.findall(r'"permissionMode":\s*"([A-Za-z]+)"', bigger)
+            perm = found[-1] if found else ""
+    except OSError:
+        return None
+    messages = [r for r in records if r.get("type") in ("user", "assistant")]
+    last_type = messages[-1]["type"] if messages else ""
+    last_interrupted = False
+    last_tool_use = False
+    last_has_text = False
+    last_is_error = False
+    if messages:
+        last = messages[-1]
+        msg = last.get("message") or {}
+        content = msg.get("content") or ""
+        if last_type == "user":
+            if isinstance(content, str):
+                last_interrupted = content.startswith("[Request interrupted")
+                last_is_error = last_interrupted
+            elif isinstance(content, list):
+                last_is_error = any(
+                    isinstance(part, dict) and (
+                        (part.get("type") == "tool_result" and part.get("is_error")) or
+                        (part.get("type") == "text" and str(part.get("text", "")).startswith("[Request interrupted"))
+                    ) for part in content)
+        else:
+            parts = content if isinstance(content, list) else []
+            last_tool_use = (msg.get("stop_reason") == "tool_use" or
+                             any(isinstance(part, dict) and part.get("type") == "tool_use" for part in parts))
+            last_has_text = any(isinstance(part, dict) and part.get("type") == "text" for part in parts)
+    summary = {
+        "last_type": last_type,
+        "last_interrupted": last_interrupted,
+        "last_tool_use": last_tool_use,
+        "last_has_text": last_has_text,
+        "last_is_error": last_is_error,
+        "speed": tokens_per_second(records),
+        "permission": perm,
+    }
+    _TRANSCRIPT_CACHE[path] = (sig, summary)
+    _write_disk_cache(cache_name, {"sig": sig, "summary": summary})
+    return summary, age
+
+
+def _activity_from_summary(summary, age):
+    if not summary or not summary.get("last_type") or age > 600:
+        return "IDLE"
+    if summary["last_type"] == "user":
+        return "IDLE" if summary.get("last_interrupted") else "THINKING"
+    if summary.get("last_tool_use"):
+        return "USING TOOL"
+    if age <= 3 and summary.get("last_has_text"):
+        return "SPEAKING"
+    return "IDLE"
+
+
+def _cast_state_from_summary(state, summary, age, levels):
+    reported = rex_status()
+    if reported:
+        if reported.get("state") == "blocked":
+            return "wait"
+        if reported.get("state") == "error":
+            return "error"
+    elif state in ("USING TOOL", "IDLE") and waiting_for_user():
+        return "wait"
+    if summary and age <= 30 and summary.get("last_type") == "user" and summary.get("last_is_error"):
+        return "error"
+    if state != "IDLE" and max([v for v in levels if v is not None] or [0]) >= 80:
+        return "power"
+    if state != "IDLE":
+        return {"THINKING": "think", "SPEAKING": "talk", "USING TOOL": "tool"}.get(state, "think")
+    if summary and summary.get("last_type") == "assistant" and age < 60:
+        return "done"
+    return "sleep" if age > 600 else "idle"
 
 
 def tail_records(path, count=40):
@@ -417,8 +716,8 @@ def tail_records(path, count=40):
         return [], 0
 
 
-MODES = {"default": "STANDARD", "acceptEdits": "ACCEPT EDITS", "plan": "PLAN",
-         "bypassPermissions": "BYPASS", "auto": "AUTO", "dontAsk": "DONT ASK"}
+MODES = {"default": "STANDARD", "acceptEdits": "ACCEPT EDITS", "accept-edits": "ACCEPT EDITS",
+         "plan": "PLAN", "bypassPermissions": "BYPASS", "auto": "AUTO", "dontAsk": "DONT ASK"}
 
 
 def permission_label(value):
@@ -507,33 +806,95 @@ def tokens_per_second(records):
         return None
 
 
+def _find_git_dir(cwd):
+    try:
+        current = Path(cwd).resolve()
+    except OSError:
+        return None
+    for parent in (current, *current.parents):
+        dot = parent / ".git"
+        if dot.is_dir():
+            return dot
+        if dot.is_file():
+            try:
+                line = dot.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+                if line.startswith("gitdir:"):
+                    raw = line.split(":", 1)[1].strip()
+                    target = Path(raw)
+                    return target if target.is_absolute() else (parent / target).resolve()
+            except (OSError, IndexError):
+                return None
+    return None
+
+
+def _read_git_head(git_dir):
+    try:
+        head = (git_dir / "HEAD").read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    if head.startswith("ref:"):
+        ref = head.split(":", 1)[1].strip()
+        if ref.startswith("refs/heads/"):
+            return ref[len("refs/heads/"):]
+        return ref.rsplit("/", 1)[-1]
+    return head[:7] if len(head) >= 7 else head
+
+
+def _git_sig(git_dir):
+    vals = []
+    for name in ("HEAD", "index"):
+        try:
+            st = (git_dir / name).stat()
+            vals.extend((st.st_mtime_ns, st.st_size))
+        except OSError:
+            vals.extend((0, 0))
+    return vals
+
+
 def git_info(cwd):
     if not cwd or not Path(cwd).is_dir():
         return None
+    now_mono = time.monotonic()
     cached = _GIT_CACHE.get(cwd)
-    if cached and time.monotonic() - cached[0] < 5:
+    if cached and now_mono - cached[0] < 5:
         return cached[1]
-    def run(*args):
-        try:
-            return subprocess.run(["git", "-C", cwd, "--no-optional-locks", *args],
-                                  capture_output=True, text=True, timeout=0.4,
-                                  check=True).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            return ""
-    if run("rev-parse", "--is-inside-work-tree") != "true":
-        _GIT_CACHE[cwd] = (time.monotonic(), None)
+    git_dir = _find_git_dir(cwd)
+    if git_dir is None:
+        _GIT_CACHE[cwd] = (now_mono, None)
         return None
-    branch = run("symbolic-ref", "--short", "HEAD") or run("rev-parse", "--short", "HEAD")
-    dirty = bool(run("status", "--porcelain"))
-    result = (branch or "?", dirty)
-    _GIT_CACHE[cwd] = (time.monotonic(), result)
+    sig = _git_sig(git_dir)
+    cache_name = f"git-{zlib.crc32(str(git_dir).encode()):08x}.json"
+    disk = _read_disk_cache(cache_name, 5.0)
+    if isinstance(disk, dict) and disk.get("sig") == sig and "result" in disk:
+        val = tuple(disk["result"]) if isinstance(disk["result"], list) else None
+        _GIT_CACHE[cwd] = (now_mono, val)
+        return val
+    branch = _read_git_head(git_dir) or "?"
+    dirty = False
+    try:
+        out = subprocess.run(
+            ["git", "-C", cwd, "--no-optional-locks", "status", "--porcelain=v1", "--branch"],
+            capture_output=True, text=True, timeout=0.25, check=True,
+        ).stdout
+        lines = out.splitlines()
+        dirty = len(lines) > 1
+    except (OSError, subprocess.SubprocessError):
+        pass
+    result = (branch, dirty)
+    _GIT_CACHE[cwd] = (now_mono, result)
+    _write_disk_cache(cache_name, {"sig": sig, "result": list(result)})
     return result
 
 
 def portrait(path):
+    key = str(path)
+    cached = _PORTRAIT_CACHE.get(key)
+    if cached is not None:
+        return cached
     rows = Path(path).read_text(encoding="utf-8").splitlines()
     if not rows:
         raise ValueError(f"Empty portrait: {path}")
+    _PORTRAIT_CACHE[key] = rows
     return rows
 
 
@@ -577,19 +938,18 @@ def image_protocol():
     mode = os.environ.get("CLAUDE_STATUSLINE_IMAGE", "auto").lower()
     if mode == "off":
         return ""
-    from portable_images import terminal_kind
+    from portable_images import attached_clients, supports_kitty_cells, terminal_kind, terminal_version
     kind = terminal_kind()
     if kind == "windowsterminal":
         return ""  # SIXEL passthrough disabled after live viewport corruption.
-    if kind == "rex":
-        # Rex does not render the Unicode placements this path requires.
-        return ""
-    if outer_terminal() in ("ghostty", "kitty", "rex"):  # all answer the kitty graphics query
+    if os.environ.get("TMUX"):
+        clients = attached_clients(os.environ.get("TMUX_PANE", ""))
+        if clients and all(supports_kitty_cells(client[2]) for client in clients):
+            return "kitty"
+        return "iterm" if mode == "on" else ""
+    if kind in ("ghostty", "kitty", "rex") or supports_kitty_cells(
+            "iterm2 " + terminal_version() if kind == "iterm.app" else ""):
         return "kitty"
-    if not os.environ.get("TMUX_PANE"):
-        return ""
-    if mode == "on" or outer_terminal() in ("iterm.app", "wezterm"):
-        return "iterm"
     return ""
 
 
@@ -622,6 +982,7 @@ def draw_image_later(png, offset, size, marker=MARKER):
         if tmux("show-options", "-gv", "status-position").strip() == "top":
             setting = tmux("show-options", "-gv", "status").strip()
             status = 1 if setting == "on" else int(setting) if setting.isdigit() else 0
+        import base64
         data = Path(png).read_bytes()
         osc = (f"\x1b]1337;File=inline=1;width={size[0]};height={size[1]};"
                f"preserveAspectRatio=1;doNotMoveCursor=1;size={len(data)}:").encode()
@@ -649,17 +1010,39 @@ def draw_image_later(png, offset, size, marker=MARKER):
 
 def animation(key):
     """(frame paths, gaps in ms) for a legacy key or a "character/state" cast key."""
+    cached = _ANIM_CACHE.get(key)
+    if cached is not None:
+        return cached
     if "/" in key:
         folder = CAST_DIR / key
-        frames = sorted(folder.glob("*.png"))
+        frames = [p for p in sorted(folder.glob("*.png")) if not p.name.startswith(".")]
         try:
             gaps = json.loads((folder / "meta.json").read_text())["gaps"]
         except (OSError, ValueError, KeyError):
             gaps = []
-        return frames, gaps if len(gaps) == len(frames) else [KITTY_GAP_MS] * len(frames)
-    frames = [Path(__file__).parent / "assets" / "png" / f"naruto-{stem}.png"
-              for stem in ANIMATIONS[key]]
-    return frames, [KITTY_GAP_MS] * len(frames)
+        result = (frames, gaps if len(gaps) == len(frames) else [KITTY_GAP_MS] * len(frames))
+    else:
+        frames = [Path(__file__).parent / "assets" / "png" / f"naruto-{stem}.png"
+                  for stem in ANIMATIONS[key]]
+        result = (frames, [KITTY_GAP_MS] * len(frames))
+    _ANIM_CACHE[key] = result
+    return result
+
+
+def cast_frame_at(key, now):
+    """Select the current frame using cached metadata without re-globbing disk."""
+    frames, gaps = animation(key)
+    if not frames:
+        return None
+    total = sum(gaps)
+    if total <= 0:
+        return frames[0]
+    tick = (now * 1000) % total
+    for frame, gap in zip(frames, gaps):
+        if tick < gap:
+            return frame
+        tick -= gap
+    return frames[-1]
 
 
 def kitty_id(key):
@@ -678,30 +1061,101 @@ def kitty_rows(key):
             for y in range(AVATAR[1])]
 
 
-def terminal_path():
-    """Device of the terminal Claude Code draws on, e.g. /dev/ttys012, or None.
+def kitty_slot_rows(image_id):
+    """A 24-bit image ID encoded as foreground RGB with an explicit MSB=0 diacritic.
 
-    Claude Code starts the status line in a session of its own, so /dev/tty
-    does not open; the nearest ancestor that has a terminal is Claude Code.
+    Including the third diacritic (U+0305 = 0) satisfies both the Kitty spec and
+    iTerm2 3.7.x builds that treat an omitted third diacritic as -1.
     """
-    try:
-        with open("/dev/tty", "rb", buffering=0) as tty:
-            return os.ttyname(tty.fileno())
-    except OSError:
-        pass
-    pid = os.getppid()
-    for _ in range(4):
-        try:
-            out = subprocess.run(["ps", "-o", "ppid=,tty=", "-p", str(pid)], capture_output=True,
-                                 text=True, timeout=0.5).stdout.split()
-        except (OSError, subprocess.SubprocessError):
-            return None
-        if len(out) != 2:
-            return None
-        if out[1] not in ("?", "??", "-"):
-            return "/dev/" + out[1]
-        pid = int(out[0])
+    red, green, blue = image_id.to_bytes(3, 'big')
+    colour = f"\x1b[38;2;{red};{green};{blue}m"
+    return [colour + KITTY_PLACEHOLDER + chr(KITTY_DIACRITICS[y]) +
+            chr(KITTY_DIACRITICS[0]) + chr(KITTY_DIACRITICS[0]) +
+            KITTY_PLACEHOLDER * (AVATAR[0] - 1) + "\x1b[39m"
+            for y in range(AVATAR[1])]
+
+
+def _normalize_tty(raw):
+    if not raw or raw in ("?", "??", "-"):
+        return None
+    if raw.startswith("/dev/"):
+        return raw if raw != "/dev/tty" and Path(raw).exists() else None
+    for candidate in (f"/dev/{raw}", f"/dev/tty{raw}"):
+        if candidate != "/dev/tty" and Path(candidate).exists():
+            return candidate
     return None
+
+
+def _linux_ancestor_tty():
+    """Resolve an ancestor PTY via /proc on Linux/WSL without spawning ps."""
+    if not Path("/proc/self/stat").is_file():
+        return None
+    pid = os.getpid()
+    for _ in range(10):
+        for fd in ("0", "1", "2"):
+            try:
+                link = os.readlink(f"/proc/{pid}/fd/{fd}")
+                if link.startswith("/dev/pts/") or (link.startswith("/dev/tty") and link != "/dev/tty"):
+                    return link
+            except OSError:
+                pass
+        try:
+            fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            ppid = int(fields[1])
+        except (OSError, IndexError, ValueError):
+            break
+        if ppid <= 1 or ppid == pid:
+            break
+        pid = ppid
+    return None
+
+
+def terminal_path():
+    """Real PTY device of the terminal (e.g. /dev/ttys012), never '/dev/tty'.
+
+    On macOS os.ttyname(open('/dev/tty')) returns literally '/dev/tty', which
+    breaks with ENXIO after setsid() or in detached helpers. Resolve the actual
+    /dev/ttys* device from stdio fds, Linux /proc, or a single ps walk.
+    """
+    if _TTY_CACHE:
+        return _TTY_CACHE[0]
+    result = None
+    for fd in (0, 1, 2):
+        try:
+            name = os.ttyname(fd)
+            if name and name.startswith("/dev/") and name != "/dev/tty":
+                result = name
+                break
+        except OSError:
+            pass
+    if result is None:
+        result = _linux_ancestor_tty()
+    if result is None:
+        try:
+            table = subprocess.run(["ps", "-axo", "pid=,ppid=,tty="], capture_output=True,
+                                   text=True, timeout=0.5).stdout
+            procs = {}
+            for line in table.splitlines():
+                parts = line.split(None, 2)
+                if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+                    procs[int(parts[0])] = (int(parts[1]), parts[2].strip())
+            pid = os.getpid()
+            for _ in range(10):
+                entry = procs.get(pid)
+                if not entry:
+                    break
+                ppid, tty = entry
+                resolved = _normalize_tty(tty)
+                if resolved:
+                    result = resolved
+                    break
+                if ppid <= 1 or ppid == pid:
+                    break
+                pid = ppid
+        except (OSError, subprocess.SubprocessError, ValueError):
+            result = None
+    _TTY_CACHE.append(result)
+    return result
 
 
 def kitty_target(session):
@@ -712,22 +1166,74 @@ def kitty_target(session):
                     "#{client_pid}-#{client_created} #{pane_tty}").split()
         return (info[0], info[1], True) if len(info) == 2 and info[0] != "-" else None
     name = terminal_path()
-    return (f"{name.replace('/', '_')}-{session}", name, False) if name else None
+    return (f"{name.replace('/', '_')}-{session or os.getppid()}", name, False) if name else None
+
+
+def _write_tty_bounded(tty, payload, timeout=0.35):
+    """Write payload to a real PTY with a strict deadline so stalled PTYs never hang."""
+    if not tty or tty == "/dev/tty":
+        return False
+    import select
+    fd = None
+    try:
+        fd = os.open(tty, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+        view = memoryview(payload)
+        sent = 0
+        total = len(view)
+        deadline = time.monotonic() + timeout
+        while sent < total:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            _, ready, _ = select.select([], [fd], [], remaining)
+            if not ready:
+                return False
+            try:
+                wrote = os.write(fd, view[sent:sent + 16384])
+            except BlockingIOError:
+                continue
+            if wrote <= 0:
+                return False
+            sent += wrote
+        return True
+    except OSError:
+        return False
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _is_rex_env():
+    return bool(os.environ.get("REX_BLOCK") or os.environ.get("REX_SESSION")
+                or (os.environ.get("TERM_PROGRAM") or "").lower() == "rex"
+                or outer_terminal() == "rex")
+
+
+def kitty_rgb_id(key):
+    """24-bit image ID for terminals like Rex where 256-color MSB diacritics are blank."""
+    return (zlib.crc32(f"agent-theme:rgb:{key}".encode()) & 0xffffff) or 1
 
 
 def kitty_ready(key, session):
-    """Queue the animation upload unless this client already has it."""
+    """Ensure the animation is uploaded to this client before emitting placeholders."""
     target = kitty_target(session)
     if not target:
         return False
     client, tty, wrap = target
     frames, gaps = animation(key)
+    if not frames:
+        return False
+    rex = _is_rex_env()
+    image_id = kitty_rgb_id(key) if rex else kitty_id(key)
     try:
         newest = int(max(frame.stat().st_mtime for frame in frames))
     except (OSError, ValueError):
         return False
     stamp = Path(tempfile.gettempdir()) / (
-        f"naruto-kgp-{os.getuid()}-{client}-{kitty_id(key)}-{newest}")
+        f"naruto-kgp-{_uid()}-{client}-{image_id}-{'s' if rex else 'a'}-{newest}")
     try:
         if time.time() - stamp.stat().st_mtime < KITTY_TTL:
             return True
@@ -738,16 +1244,65 @@ def kitty_ready(key, session):
         os.close(os.open(stamp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     except FileExistsError:
         return True  # another pane is uploading it
-    PENDING_UPLOADS.append((tty, wrap, kitty_id(key), frames, gaps, stamp))
+    if not wrap:
+        # Direct non-tmux TTY: upload synchronously (bounded) before stdout is
+        # printed so the image exists before placeholders render and cannot
+        # interleave with the TUI redraw.
+        try:
+            payload = (kitty_static_payload(image_id, frames[0], False) if rex
+                       else kitty_payload(image_id, frames, gaps, False))
+            if _write_tty_bounded(tty, payload):
+                return True
+        except OSError:
+            pass
+        stamp.unlink(missing_ok=True)
+        return False
+    PENDING_UPLOADS.append((tty, wrap, image_id, frames, gaps, stamp, rex))
     return True
 
 
-def kitty_payload(image_id, frames, gaps, wrap):
+REX_MAX_FRAMES = 8
+
+
+def sample_animation(frames, gaps, limit=REX_MAX_FRAMES):
+    """Sample up to `limit` evenly spaced frames with an adjusted per-frame interval."""
+    if not frames:
+        return [], 0.3
+    if len(frames) <= limit:
+        chosen = list(frames)
+    else:
+        chosen = [frames[int(i * len(frames) / limit)] for i in range(limit)]
+    total_ms = sum(gaps[:len(frames)]) if gaps else len(frames) * 100
+    interval = max(0.18, min(0.45, (total_ms / max(len(chosen), 1)) / 1000.0))
+    return chosen, interval
+
+
+def kitty_static_payload(image_id, frame, wrap):
+    """Upload one static PNG frame + virtual placement (U=1), without a=f/a=a commands."""
+    import base64
+    from portable_images import wrap as tmux_wrap
+
     def apc(ctrl, data=b""):
         seq = b"\x1b_G" + ctrl.encode() + (b";" + data if data else b"") + b"\x1b\\"
-        if wrap:
-            seq = b"\x1bPtmux;" + seq.replace(b"\x1b", b"\x1b\x1b") + b"\x1b\\"
-        return seq
+        return tmux_wrap(seq, int(wrap))
+
+    data = base64.standard_b64encode(frame.read_bytes())
+    chunks = [data[i:i + 4096] for i in range(0, len(data), 4096)]
+    out = b""
+    for n, chunk in enumerate(chunks):
+        more = int(n < len(chunks) - 1)
+        out += apc(f"a=t,f=100,i={image_id},q=2,m={more}" if n == 0
+                   else f"m={more},q=2", chunk)
+    return out + apc(f"a=p,U=1,i={image_id},c={AVATAR[0]},r={AVATAR[1]},q=2")
+
+
+def kitty_payload(image_id, frames, gaps, wrap):
+    import base64
+    from portable_images import wrap as tmux_wrap
+
+    def apc(ctrl, data=b""):
+        seq = b"\x1b_G" + ctrl.encode() + (b";" + data if data else b"") + b"\x1b\\"
+        return tmux_wrap(seq, int(wrap))
 
     def send(action, png, extra=""):
         # q=2 on every chunk: no terminal reply may reach the pane as input.
@@ -766,12 +1321,14 @@ def kitty_payload(image_id, frames, gaps, wrap):
     if len(frames) > 1:
         out += apc(f"a=a,i={image_id},r=1,z={gaps[0]},q=2")  # root frame gap
         out += apc(f"a=a,i={image_id},s=3,v=1,q=2")          # loop forever
-    return out + apc(f"a=p,U=1,i={image_id},p=1,c={AVATAR[0]},r={AVATAR[1]},q=2")
+    return out + apc(f"a=p,U=1,i={image_id},c={AVATAR[0]},r={AVATAR[1]},q=2")
 
 
 def upload_later():
     """Fork a detached child that writes the queued uploads to the terminal."""
     sys.stdout.flush()
+    if not hasattr(os, "fork"):
+        return
     if os.fork():
         return
     try:
@@ -779,9 +1336,14 @@ def upload_later():
         devnull = os.open(os.devnull, os.O_RDWR)
         for fd in (0, 1, 2):
             os.dup2(devnull, fd)
-        for tty, wrap, image_id, frames, gaps, stamp in PENDING_UPLOADS:
+        for item in PENDING_UPLOADS:
+            tty, wrap, image_id, frames, gaps, stamp = item[:6]
+            static_only = item[6] if len(item) > 6 else False
             try:
-                payload = kitty_payload(image_id, frames, gaps, wrap)
+                if not tty or tty == "/dev/tty":
+                    raise OSError("Cannot write to /dev/tty after setsid")
+                payload = (kitty_static_payload(image_id, frames[0], wrap) if static_only
+                           else kitty_payload(image_id, frames, gaps, wrap))
                 # O_NOCTTY: this child is a session leader and must not adopt the tty.
                 with open(os.open(tty, os.O_WRONLY | os.O_NOCTTY), "wb") as out:
                     out.write(payload)
@@ -792,20 +1354,40 @@ def upload_later():
 
 
 def terminal_dimensions():
+    def env_dim(name):
+        try:
+            value = int(os.environ.get(name, ""))
+            return value if value > 0 else None
+        except ValueError:
+            return None
+
+    cols, rows = env_dim("COLUMNS"), env_dim("LINES")
+    if cols is not None and rows is not None:
+        return cols, rows
+    terminal = None
     try:
         with open("/dev/tty", "rb", buffering=0) as tty:
             terminal = os.get_terminal_size(tty.fileno())
     except OSError:
+        pass
+    if terminal is None:
+        path = terminal_path()
+        if path:
+            fd = None
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NOCTTY)
+                terminal = os.get_terminal_size(fd)
+            except OSError:
+                pass
+            finally:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+    if terminal is None:
         terminal = os.terminal_size((100, 30))
-
-    def dimension(name, fallback):
-        try:
-            value = int(os.environ.get(name, ""))
-            return value if value > 0 else fallback
-        except ValueError:
-            return fallback
-
-    return dimension("COLUMNS", terminal.columns), dimension("LINES", terminal.lines)
+    return cols or terminal.columns, rows or terminal.lines
 
 
 def visual_state(name, spec, wanted, identity, now, selection):
@@ -836,25 +1418,90 @@ def fast_mode(data):
     return '?'
 
 
+def _detect_agent(data):
+    """Identify the host CLI from explicit marker or payload schema."""
+    explicit = data.get("_agent")
+    if explicit in ("codex", "copilot", "agy", "claude"):
+        return explicit
+    if (str(data.get("product") or "").lower() == "antigravity"
+            or "agent_state" in data
+            or "conversation_id" in data):
+        return "agy"
+    return "claude"
+
+
+def _agy_activity(data):
+    """Map Antigravity CLI agent_state + confirmation flag to (state, cast_state)."""
+    if data.get("tool_confirmation_pending"):
+        return "WAITING", "wait"
+    raw = str(data.get("agent_state") or "").lower()
+    mapping = {
+        "idle": ("IDLE", "idle"),
+        "working": ("WORKING", "think"),
+        "tool_use": ("USING TOOL", "tool"),
+        "reviewing": ("REVIEWING", "talk"),
+        "initializing": ("STARTING", "think"),
+        "authenticating": ("AUTH", "wait"),
+        "error": ("ERROR", "error"),
+    }
+    return mapping.get(raw, ("IDLE", "idle"))
+
+
+def _agy_quota_gauges(quota_map, now):
+    """Convert agy quota buckets into up to two (label, used_pct, reset_note, None, False) gauges."""
+    if not isinstance(quota_map, dict):
+        return []
+    aliases = {
+        "gemini_pro": "PRO", "pro": "PRO",
+        "gemini_flash": "FLS", "flash": "FLS",
+        "claude": "CLD", "default": "QTA", "quota": "QTA",
+    }
+    parsed = []
+    for raw_name, bucket in quota_map.items():
+        if not isinstance(bucket, dict) or bucket.get("disabled"):
+            continue
+        rem = number(bucket.get("remaining_fraction"))
+        if rem is None:
+            continue
+        used_pct = min(100.0, max(0.0, (1.0 - rem) * 100.0))
+        reset_secs = number(bucket.get("reset_in_seconds"))
+        note = countdown(now + reset_secs, now) if reset_secs is not None and reset_secs > 0 else ""
+        key = str(raw_name or "").strip().lower()
+        label = aliases.get(key)
+        if not label:
+            cleaned = re.sub(r"[^A-Za-z0-9]+", "", str(raw_name or "")).upper()
+            label = (cleaned[:3] or "QTA")
+        parsed.append((rem, label, used_pct, note))
+    # Prioritize the most constrained quota buckets first.
+    parsed.sort(key=lambda item: (item[0], item[1]))
+    return [(label, used_pct, note, None, False) for _, label, used_pct, note in parsed[:2]]
+
+
 def render(data, now=None, forced=None):
     now = time.time() if now is None else now
-    agent = data.get('_agent') if data.get('_agent') in ('codex', 'copilot') else 'claude'
+    agent = _detect_agent(data)
+    raw_session_id = data.get("session_id") or data.get("conversation_id") or ""
     try:
-        identity = session_key(agent, data.get('session_id', ''))
-        aliases = [session_key(agent, value) for value in data.get('_theme_session_aliases', [])]
+        identity = session_key(agent, raw_session_id)
+        aliases = [session_key(agent, value) for value in data.get("_theme_session_aliases", [])]
     except (ValueError, TypeError):
-        identity, aliases = '', []
+        identity, aliases = "", []
     selection = effective_preferences(agent, session_id=identity, session_aliases=aliases, include_visuals=True)
     columns, lines = terminal_dimensions()
+    tw = number(data.get("terminal_width"))
+    if tw is not None and tw >= 40:
+        columns = int(tw)
     enabled = not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
     workspace = data.get("workspace") or {}
     cwd = workspace.get("current_dir") or data.get("cwd") or ""
-    if identity and data.get('_theme_register', True):
+    if identity and data.get("_theme_register", True):
         theme_sessions.register(agent, identity, cwd, selection, aliases,
-                                observer=data.get('_theme_observer'))
+                                observer=data.get("_theme_observer"))
     model_data = data.get("model") or {}
-    model = model_data.get("display_name") or "Unknown"
-    effort_data = data.get("effort") or {}
+    model = model_data.get("display_name") or model_data.get("id") or "Unknown"
+    effort_data = data.get("effort")
+    if not effort_data and isinstance(model_data, dict):
+        effort_data = model_data.get("effort")
     effort = (effort_data.get("level") if isinstance(effort_data, dict) else effort_data)
     effort = effort or data.get("effort_level") or ""
     context = data.get("context_window") or {}
@@ -865,29 +1512,44 @@ def render(data, now=None, forced=None):
     pct = number(context.get("used_percentage"))
     if pct is None and used is not None:
         pct = 100 * used / size
-    if used is None and pct is not None:
-        used = pct * size / 100
     if pct is not None:
         pct = min(100, max(0, pct))
-    records, age = tail_records(data.get("transcript_path"))
-    state = forced or data.get("_activity_state") or activity(records, age)
+    # Antigravity (and some cumulative payloads) report session-total input tokens
+    # alongside current-window used_percentage; derive current used tokens from pct.
+    if pct is not None and (used is None or agent == "agy" or used > size):
+        used = pct * size / 100
+    transcript = _transcript_summary(data.get("transcript_path"))
+    summary, age = transcript if transcript else (None, 0.0)
+    agy_cast_state = None
+    if agent == "agy" and ("agent_state" in data or data.get("tool_confirmation_pending")):
+        agy_state, agy_cast_state = _agy_activity(data)
+        state = forced or data.get("_activity_state") or agy_state
+    else:
+        state = forced or data.get("_activity_state") or _activity_from_summary(summary, age)
     animated = state != "IDLE"
-    speed = data.get("_tokens_per_second") if "_tokens_per_second" in data else tokens_per_second(records)
-    speed_label = data.get('_speed_label') or 'EST'
-    api_ms = number((data.get('cost') or {}).get('total_api_duration_ms'))
-    output_total = number(context.get('total_output_tokens'))
-    if agent == 'claude' and api_ms and output_total is not None:
-        speed, speed_label = output_total/(api_ms/1000), 'API'
+    speed = (data.get("_tokens_per_second") if "_tokens_per_second" in data
+             else (summary.get("speed") if summary else None))
+    speed_label = data.get("_speed_label") or "EST"
+    cost_data = data.get("cost") or {}
+    api_ms = number(cost_data.get("total_api_duration_ms"))
+    output_total = number(context.get("total_output_tokens"))
+    if agent == "claude" and api_ms and output_total is not None:
+        speed, speed_label = output_total / (api_ms / 1000), "API"
     rate = data.get("rate_limits") or {}
     home = str(Path.home())
     path = "~" + cwd[len(home):] if cwd == home or cwd.startswith(home + os.sep) else cwd
     git = git_info(cwd)
-    permission = (data.get("permission_mode") or data.get("permissionMode") or
-                  permission_mode(data.get("transcript_path")) or "default")
+    permission = (data.get("cycle_mode") if agent == "agy" and data.get("cycle_mode") else
+                  data.get("permission_mode") or data.get("permissionMode") or
+                  (summary.get("permission") if summary else "") or "default")
     access = permission_label(permission)
+    if agent == "agy" and isinstance(data.get("sandbox"), dict) and data["sandbox"].get("enabled"):
+        access = "SANDBOX" if access == "STANDARD" else f"{access} · SANDBOX"
     q5, q5_reset, q5_pace, q5_ahead = quota_data(rate.get("five_hour"), 18000, now)
     q7, q7_reset, q7_pace, q7_ahead = quota_data(rate.get("seven_day"), 604800, now)
-    mood = mood_from_usage(q5, q7)
+    agy_quotas = _agy_quota_gauges(data.get("quota"), now) if agent == "agy" else []
+    mood = mood_from_usage(q5 if q5 is not None else (agy_quotas[0][1] if agy_quotas else None),
+                           q7 if q7 is not None else (agy_quotas[1][1] if len(agy_quotas) > 1 else None))
     protocol = (data.get("_image_protocol") if "_image_protocol" in data else image_protocol()) if enabled else ""
     portrait_key, portrait_stem, expression = portrait_selection(
         mood, state, now, native=protocol == "kitty")
@@ -897,21 +1559,20 @@ def render(data, now=None, forced=None):
                     "THINKING": "amber"}.get(display, "green")
     marker, marker_tone, quotes, cast_png = MARKER, "orange", QUOTE_PAIRS, None
     person = "漩涡鸣人"
-    cast = {} if selection['cast'] == 'legacy' else load_cast()
+    cast = {} if selection["cast"] == "legacy" else load_cast()
     if cast and not forced:
-        name = choose_character(cast, data.get("session_id") or "", cwd, now, pinned=selection['cast'])
+        name = choose_character(cast, raw_session_id, cwd, now, pinned=selection["cast"])
         spec = cast[name]
-        wanted = data.get("_cast_state") or cast_state(state, records, age, (q5, q7, pct))
+        wanted = (data.get("_cast_state") or agy_cast_state or
+                  _cast_state_from_summary(state, summary, age, (q5, q7, pct)))
         shown = visual_state(name, spec, wanted, identity or cwd, now, selection)
         if shown:
-            PALETTE["accent"] = tuple(spec.get("accent") or PALETTE["orange"])
-            # Accent mixed into the ink background, for card borders.
-            PALETTE["accent_dim"] = tuple(round(a * 0.55 + b * 0.45) for a, b in
-                                          zip(PALETTE["accent"], PALETTE["ink"]))
+            raw_accent = tuple(spec.get("accent") or PALETTE["orange"])
+            PALETTE["accent"] = _harmonize_accent(raw_accent)
+            PALETTE["accent_dim"] = _mix(PALETTE["accent"], PALETTE["frame"], 0.34)
+            PALETTE["accent_tint"] = _tonal_bg(PALETTE["accent"], 0.17)
             portrait_key = f"{name}/{shown}"
-            frames = sorted((CAST_DIR / portrait_key).glob("*.png"))
-            from portable_images import frame_at
-            cast_png = frame_at(CAST_DIR / portrait_key, now) or frames[0]
+            cast_png = cast_frame_at(portrait_key, now)
             display = (spec.get("labels") or {}).get(wanted) or CAST_LABELS[wanted]
             display_tone = CAST_TONES[wanted]
             # Ensemble packs: each state names who plays it.
@@ -924,49 +1585,74 @@ def render(data, now=None, forced=None):
                       ] or QUOTE_PAIRS
     PORTRAIT[:] = [portrait_key, cast_png]
     display = data.get("_display_label") or display
-    state_tone = {"IDLE": "green", "THINKING": "amber", "USING TOOL": "cyan",
-                  "SPEAKING": "orange"}.get(state, "amber")
-    model_name = re.sub(r"\s*\([^)]*context\)", "", model, flags=re.I).upper()
-    core = " · ".join([model_name, "CTX N/A" if data.get("_context_unknown") else token_count(size).upper()] +
-                      ([str(effort).upper()] if effort else []))
-    ctx_note = f"{token_count(used)}/{token_count(size)}".upper() if pct is not None else ""
-    gauges = (("CTX", pct, ctx_note, None, False),
-              ("5H", q5, q5_reset, q5_pace, q5_ahead),
-              ("7D", q7, q7_reset, q7_pace, q7_ahead))
+    state_tone = {
+        "IDLE": "green", "THINKING": "amber", "WORKING": "amber",
+        "USING TOOL": "cyan", "SPEAKING": "orange", "REVIEWING": "cyan",
+        "WAITING": "red", "STARTING": "blue", "AUTH": "amber", "ERROR": "red",
+    }.get(state, "amber")
+    model_name = re.sub(r"\s*\([^)]*context\)", "", model, flags=re.I).strip()
+    ctx_cap = "CTX N/A" if data.get("_context_unknown") else token_count(size)
+    effort_text = str(effort).lower() if effort else ""
+    if effort_text and re.search(rf"\(\s*{re.escape(effort_text)}\s*\)", model_name, re.I):
+        effort_text = ""
+    core_parts = [model_name, ctx_cap] + ([effort_text] if effort_text else [])
+    core = " · ".join(core_parts)
+    ctx_note = f"{token_count(used)}/{token_count(size)}" if pct is not None else ""
+    if agy_quotas:
+        gauges = (("CTX", pct, ctx_note, None, False),) + tuple(agy_quotas)
+    else:
+        gauges = (("CTX", pct, ctx_note, None, False),
+                  ("5H", q5, q5_reset, q5_pace, q5_ahead),
+                  ("7D", q7, q7_reset, q7_pace, q7_ahead))
     # API-key and gateway sessions get no rate_limits; show prompt cache and cost.
-    quota_known = data.get("_agent") == "codex" or bool(rate) and (q5 is not None or q7 is not None)
+    quota_known = (data.get("_agent") == "codex"
+                   or bool(agy_quotas)
+                   or (bool(rate) and (q5 is not None or q7 is not None)))
     cache = data.get("prompt_cache") or {}
     hit = number(cache.get("hit_ratio"))
     hit = None if hit is None else min(100, max(0, hit * 100))
     expires = number(cache.get("expires_at"))
     if expires is not None and cache.get("warm") and expires > now:
-        cache_note = f"WARM {int(expires - now) // 60}:{int(expires - now) % 60:02d}"
+        cache_note = f"warm {int(expires - now) // 60}:{int(expires - now) % 60:02d}"
     else:
-        cache_note = "COLD" if hit is not None else ""
-    cost_data = data.get("cost") or {}
+        cache_note = "cold" if hit is not None else ""
+    if hit is None:
+        cu = context.get("current_usage") or {}
+        c_read = number(cu.get("cache_read_input_tokens"))
+        c_in = number(cu.get("input_tokens")) or 0
+        c_create = number(cu.get("cache_creation_input_tokens")) or 0
+        if c_read is not None and (c_in + c_read + c_create) > 0:
+            hit = min(100.0, max(0.0, 100.0 * c_read / (c_in + c_read + c_create)))
+            cache_note = "warm" if c_read > 0 else "cold"
     cost = number(cost_data.get("total_cost_usd"))
+    if cost is None:
+        cost = number(cost_data.get("total_usd"))
     elapsed = int((number(cost_data.get("total_duration_ms")) or 0) // 60000)
+
+    agy_bits = []
+    if agent == "agy":
+        subs = data.get("subagents") or []
+        running_subs = sum(1 for s in subs if isinstance(s, dict) and s.get("status") == "running")
+        if running_subs:
+            agy_bits.append(f"{running_subs} sub")
+        tasks = int(number(data.get("task_count")) or 0)
+        if tasks:
+            agy_bits.append(f"{tasks} task" + ("s" if tasks != 1 else ""))
+        arts = int(number(data.get("artifact_count")) or 0)
+        if arts:
+            agy_bits.append(f"{arts} art")
+    agy_extras = " · ".join(agy_bits)
 
     def paint(text, tone, bold=False):
         return rgb(text, PALETTE[tone], enabled, bold=bold)
 
+    # Only surface FAST badge when explicitly enabled (hide noisy OFF/? clutter).
     fast = fast_mode(data)
-    fast_badge = paint('[FAST '+fast+']', 'green' if fast in ('ON', 'ULTRA') else 'muted', True)
-
-    def readout(value, note, ahead, good_high=False):
-        if value is None:
-            return paint("N/A ", "muted") + paint(" ┊ ", "frame") + paint("NO SIGNAL", "muted")
-        tone = (("green" if value >= 80 else "amber" if value >= 50 else "red") if good_high
-                else level_color(value))
-        out = paint(f"{value:03.0f}%", tone, True)
-        if note:
-            out += paint(" ┊ ", "frame") + paint(note, "muted")
-        if ahead:
-            out += paint(" ▲OVER PACE", "amber", True)
-        return out
-
-    def rule(text, total):
-        return text + " " + paint("━" * max(2, total - width(text) - 1), "frame")
+    if fast in ("ON", "ULTRA"):
+        fast_label = "✦ FAST" if fast == "ON" else f"✦ {fast}"
+        fast_badge = chip(fast_label, "green", enabled)
+    else:
+        fast_badge = ""
 
     def fit(text, limit):
         # Keep the end of long values; cut paths at a "/" ("…/project/dir").
@@ -977,185 +1663,428 @@ def render(data, now=None, forced=None):
         cut = text.find("/")
         return "…" + (text[cut:] if 0 <= cut < len(text) - 1 else text)
 
-    def panel(total, wide):
-        # Two aligned columns: identity on the left, telemetry on the right.
-        cells = 20 if wide else 10
-        right_width = 6 + cells + 2 + 4 + 3 + 9 + 11  # label, gauge, readout, note, pace
-        left_width = max(16, total - right_width - 3 - 3 - 5)
-        git_text = (git[0] + (" ● MODIFIED" if git[1] else " ✓ CLEAN")) if git else "NO REPO"
-        git_tone = ("amber" if git[1] else "green") if git else "muted"
-        left = [
-            ("PATH", fit(path or "?", left_width), "text"),
-            ("GIT", fit(git_text, left_width), git_tone),
-            ("CORE", fit(core, left_width), "text"),
-            ("MODE", access, "red" if access == "BYPASS" else "text"),
-        ]
-        left_width = min(left_width, max(width(value) for _, value, _ in left))
-        speed_value = (paint(f"{speed:05.1f}", "text", True) if speed is not None
-                       else paint("---.-", "muted")) + paint(" T/S", "muted")
-        metrics = [(label, gauge(value, enabled, cells, pace) + " " + readout(value, note, ahead))
-                   for label, value, note, pace, ahead in gauges]
-        if not quota_known:
-            cost_value = (paint(f"${cost:.2f}", "text", True) if cost is not None
-                          else paint("$-.--", "muted"))
-            if elapsed:
-                cost_value += paint(" ┊ ", "frame") + paint(
-                    f"{elapsed // 60}H{elapsed % 60:02d}M" if elapsed >= 60 else f"{elapsed}M",
-                    "muted")
-            metrics[1:] = [
-                ("CACHE", gauge(hit, enabled, cells, tone="green") + " " +
-                 readout(hit, cache_note, False, good_high=True)),
-                ("TOKENS", paint(token_count(data.get('_total_tokens')), 'text')) if agent == 'copilot' else ("COST", cost_value),
-            ]
-        metrics.append((speed_label, speed_value))
-        rows = [""]
-        for i, ((label, value, tone), (right_label, metric)) in enumerate(zip(left, metrics)):
-            spine = "┗━" if i == len(left) - 1 else "┣╸"
-            rows.append(paint(spine, "frame") + " " + paint(label.ljust(5), "label", True) +
-                        paint(value, tone) + " " * (left_width - width(value)) + " " +
-                        paint("│", "frame") + " " + paint(right_label.ljust(6), "label", True) +
-                        metric)
-        # Header spans the body width so both right edges line up.
-        span = min(total, max(width(row) for row in rows[1:]))
-        dot = "○" if animated and int(now) % 2 else "◉"
-        scan = "".join(paint("▪", state_tone if i == SCAN[int(now) % len(SCAN)] else "dark")
-                       for i in range(5)) + " " if animated else ""
-        status = scan + paint(f"{dot} {state}", state_tone, True)
-        title = chip(marker, marker_tone, enabled) + " " + chip(display, display_tone, enabled) + ' ' + fast_badge
-        line = (ITALIC if enabled else "") + paint(f"» {quote(now, quotes)}", "muted")
-        # Widen the header for the quote when the body is narrow.
-        span = max(span, min(total, width(title) + width(line) + width(status) + 8))
-        if width(title) + width(line) + width(status) + 8 <= span:
-            title += " " + paint("━━", "frame") + " " + line
-        rows[0] = rule(title, span - width(status) - 1) + " " + status
-        return rows
+    def styled_path(raw, limit):
+        """Highlight the active project basename while calming the parent path."""
+        shown_path = fit(raw or "?", max(6, limit))
+        if not enabled:
+            return shown_path
+        clean = shown_path.rstrip("/")
+        if "/" in clean:
+            head, tail = clean.rsplit("/", 1)
+            return paint(head + "/", "muted") + paint(tail, "text", True)
+        return paint(shown_path, "text", True)
 
-    # --- Alternative layouts: same data as panel(), five rows each. ---------
-    name_text = marker.replace("·", " ")
-    quote_text = (ITALIC if enabled else "") + paint(quote(now, quotes), "muted")
-    speed_text = f"{speed:.1f} t/s" if speed is not None else "— t/s"
-    speed_text = speed_label + ' ' + speed_text
-    spent = (f"{elapsed // 60}h{elapsed % 60:02d}m" if elapsed >= 60 else f"{elapsed}m") if elapsed else ""
-    cost_text = " · ".join(t for t in ((f"${cost:.2f}" if cost is not None else ""), spent) if t)
-    git_tone = ("amber" if git[1] else "green") if git else "muted"
-    git_label = ("\ue0a0 " + git[0] + (" ●" if git[1] else "")) if git else "no repo"
-    mode_tone = "red" if access == "BYPASS" else "label"
+    def styled_core(limit):
+        shown_core = fit(core, max(10, limit))
+        if not enabled:
+            return shown_core
+        parts = shown_core.split(" · ")
+        if len(parts) == 1:
+            return paint(parts[0], "text", True)
+        return paint(parts[0], "text", True) + paint(" · ", "frame") + paint(" · ".join(parts[1:]), "subtext")
+
+    def readout(value, note, ahead, good_high=False):
+        if value is None:
+            return paint("   —", "dim")
+        tone = (("green" if value >= 80 else "amber" if value >= 50 else "red") if good_high
+                else level_color(value))
+        out = paint(f"{value:3.0f}%", tone, True)
+        if note:
+            out += paint("  ", "frame") + paint(note, "muted")
+        if ahead:
+            out += paint(" ▲", "amber", True)
+        return out
 
     def spread(left, right, total):
+        if not right:
+            return left
         gap = total - width(left) - width(right)
         return left + " " * gap + right if gap >= 2 else left
 
-    def usage():
-        """(label, percent, note, tone override) for the telemetry rows."""
-        rows = [("ctx", pct, ctx_note.lower(), None)]
-        if quota_known:
-            rows += [("5h", q5, q5_reset.lower(), None), ("7d", q7, q7_reset.lower(), None)]
-        else:
-            tone = None if hit is None else "green" if hit >= 80 else "amber" if hit >= 50 else "red"
-            rows.append(("cache", hit, cache_note.lower(), tone))
+    # Shared formatted fragments used across all eight layouts.
+    name_text = marker.replace("·", " ")
+    quote_raw = quote(now, quotes)
+    quote_text = (ITALIC if enabled else "") + paint(quote_raw, "muted")
+    dot = _SPINNER[int(now) % len(_SPINNER)] if animated else "●"
+    live_status = paint(f"{dot} {state}", state_tone, True)
+    distinct_mood = (display.upper() != state.upper()
+                     and {display.upper(), state.upper()} != {"THINKING", "WORKING"})
+    has_speed = speed is not None
+    speed_num = f"{speed:.1f}" if has_speed else "—"
+    speed_styled = ((paint(speed_label, "muted") + " " +
+                     paint(speed_num, "text", True) + paint(" t/s", "muted"))
+                    if has_speed else "")
+    speed_plain = f"{speed_label} {speed_num} t/s" if has_speed else ""
+    spent = (f"{elapsed // 60}h{elapsed % 60:02d}m" if elapsed >= 60 else f"{elapsed}m") if elapsed else ""
+    cost_text = " · ".join(t for t in ((f"${cost:.2f}" if cost is not None else ""), spent) if t)
+    git_tone = ("amber" if git[1] else "green") if git else "dim"
+    git_label = ("\ue0a0 " + git[0] + (" •" if git[1] else "")) if git else ""
+    git_styled = paint(git_label, git_tone, bool(git and git[1])) if git_label else ""
+    mode_tone = "red" if access == "BYPASS" else "muted"
+    mode_styled = paint(access, mode_tone, access == "BYPASS")
+    fast_sp = ("  " + fast_badge) if fast_badge else ""
+    fast_sm = (" " + fast_badge) if fast_badge else ""
+    person_sp = ("  " + paint(person, "muted")) if person else ""
+    person_sm = (" " + paint(person, "muted")) if person else ""
+
+    def panel(total, wide):
+        # Precision Telemetry HUD: refined tonal header + aligned 2-column cockpit grid.
+        cells = 18 if wide else 11
+        right_width = 5 + cells + 2 + 4 + 2 + 11
+        left_width = max(18, min(42, total - right_width - 10))
+        git_str = ("\ue0a0 " + fit(git[0], max(8, left_width - 4)) + (" •" if git[1] else "")) if git else "—"
+        left_rows = [
+            ("PATH", styled_path(path, left_width)),
+            ("GIT", paint(git_str, git_tone if git else "dim", bool(git and git[1]))),
+            ("CORE", styled_core(left_width)),
+            ("MODE", mode_styled),
+        ]
+        col_w = min(left_width, max(width(val) for _, val in left_rows))
+        speed_metric = (paint(f"{speed:5.1f}", "text", True) if has_speed
+                        else paint("    —", "dim")) + paint(" t/s", "muted")
+        metrics = [(label, gauge(value, enabled, cells, pace) + "  " + readout(value, note, ahead))
+                   for label, value, note, pace, ahead in gauges]
+        if not quota_known:
+            cost_val = (paint(f"${cost:.2f}", "text", True) if cost is not None
+                        else paint("—", "dim"))
+            if elapsed:
+                cost_val += paint("  ", "frame") + paint(spent, "muted")
+            if agy_extras:
+                cost_val = (cost_val + paint("  ·  ", "frame") + paint(agy_extras, "cyan")) if cost is not None else paint(agy_extras, "cyan")
+            metrics[1:] = [
+                ("CACHE", gauge(hit, enabled, cells, tone="green") + "  " +
+                 readout(hit, cache_note, False, good_high=True)),
+                ("TOKS", paint(token_count(data.get("_total_tokens")), "text", True))
+                if agent == "copilot" else ("COST", cost_val),
+            ]
+        elif len(metrics) == 2:
+            extra_val = paint(agy_extras, "cyan") if agy_extras else (
+                paint(f"${cost:.2f}", "text", True) if cost is not None else paint("—", "dim"))
+            metrics.append(("INFO" if agy_extras else "COST", extra_val))
+        metrics.append((speed_label, speed_metric))
+        rows = [""]
+        for (label, value), (right_label, metric) in zip(left_rows, metrics):
+            pad = " " * max(0, col_w - width(value))
+            rows.append(
+                paint("│", "accent_dim") + " " +
+                paint(label.ljust(5), "label") +
+                value + pad + "  " +
+                paint("│", "frame") + " " +
+                paint(right_label.ljust(6), "label") +
+                metric
+            )
+        span = min(total, max(width(row) for row in rows[1:]))
+        title = paint("▎", marker_tone) + chip(marker, marker_tone, enabled)
+        if distinct_mood:
+            title += " " + chip(display, display_tone, enabled, icon="● ")
+        title += fast_sm
+        quote_seg = paint("  ·  ", "frame") + quote_text
+        span = max(span, min(total, width(title) + width(quote_seg) + width(live_status) + 6))
+        if width(title) + width(quote_seg) + width(live_status) + 5 <= span:
+            title += quote_seg
+        fill_len = max(1, span - width(title) - width(live_status) - 2)
+        rows[0] = title + " " + paint("─" * fill_len, "dark") + " " + live_status
         return rows
 
-    def bar(value, tone, cells, full, empty):
-        filled = 0 if value is None else min(cells, max(0, round(value * cells / 100)))
-        if value:
-            filled = max(1, filled)
-        return paint(full * filled, tone or level_color(value)) + paint(empty * (cells - filled), "dark")
+    def usage():
+        """(label, percent, note, pace, tone override) for secondary layouts."""
+        rows = [("CTX", pct, ctx_note, None, None)]
+        if agy_quotas:
+            for lbl, val, note, pace, _ in agy_quotas:
+                rows.append((lbl, val, note, pace, None))
+        elif quota_known:
+            rows += [("5H", q5, q5_reset, q5_pace, None),
+                     ("7D", q7, q7_reset, q7_pace, None)]
+        else:
+            tone = None if hit is None else "green" if hit >= 80 else "amber" if hit >= 50 else "red"
+            rows.append(("CACHE", hit, cache_note, None, tone))
+        return rows
 
-    def meter(label, value, note, tone, cells, full, empty, label_width=0):
-        tone = tone or level_color(value)
-        out = paint(label.ljust(label_width), "muted") + " " + bar(value, tone, cells, full, empty) + \
-            " " + (paint(f"{value:.0f}%", tone, True) if value is not None else paint("n/a", "muted"))
+    def hmeter(label, value, note, pace, tone, cells, label_width=0):
+        c = tone or level_color(value)
+        val_txt = paint(f"{value:3.0f}%", c, True) if value is not None else paint("  —", "dim")
+        out = paint(label.ljust(label_width), "label") + " " + hairline_bar(value, enabled, cells, pace, tone) + " " + val_txt
         return out + (paint(f"  {note}", "muted") if note else "")
 
+    def pmeter(label, value, note, pace, tone, cells, label_width=0):
+        c = tone or level_color(value)
+        val_txt = paint(f"{value:3.0f}%", c, True) if value is not None else paint("  —", "dim")
+        out = paint(label.ljust(label_width), "label") + " " + pill_bar(value, enabled, cells, pace, tone) + " " + val_txt
+        return out + (paint(f"  {note}", "muted") if note else "")
+
+    def meta_extras():
+        bits = []
+        if not quota_known and cost_text:
+            bits.append(paint(cost_text, "subtext"))
+        elif quota_known and cost_text and agent == "agy":
+            bits.append(paint(cost_text, "subtext"))
+        if agy_extras:
+            bits.append(paint(agy_extras, "cyan"))
+        return bits
+
     def minimal(total):
-        # Typography only: no frames, colour marks meaning.
-        head = (paint(name_text, "accent", True) + "  " + paint(person, "muted") + "   " +
-                paint(display.lower(), display_tone, True) + ' ' + fast_badge)
-        place = paint(fit(path or "?", max(16, total - width(git_label) - 4)), "text") + \
-            "   " + paint(git_label, git_tone)
-        model_row = paint(core.lower(), "muted") + "   " + paint(access.lower(), mode_tone)
+        # Linear / Swiss Editorial: pure typography, serene hierarchy, zero clutter.
+        w = max(56, min(total, 92))
+        head = paint(name_text, marker_tone, True) + person_sp + fast_sp
+        q_room = max(12, w - width(head) - 3)
+        row0 = spread(head, clip(quote_text, q_room), w)
+        path_room = w - (width(git_styled) + 3 if git_styled else 0)
+        row1 = spread(styled_path(path, path_room), git_styled, w)
+        right_model = live_status + paint("  ·  ", "frame") + mode_styled
+        row2 = spread(styled_core(w - width(right_model) - 3), right_model, w)
         meters = usage()
-        ctx_row = meter(*meters[0], cells=28, full="━", empty="─", label_width=5)
-        tail = "    ".join(meter(*m, cells=10, full="━", empty="─", label_width=5) for m in meters[1:])
-        extra = "   ".join(t for t in ((cost_text if not quota_known else ""), speed_text) if t)
-        return [spread(head, quote_text, total), place, model_row, ctx_row,
-                tail + ("    " if tail else "") + paint(extra, "muted")]
+        ctx_cells = max(14, min(26, w - width(speed_styled) - 28))
+        ctx_left = hmeter(*meters[0], cells=ctx_cells, label_width=5)
+        row3 = spread(ctx_left, speed_styled, w)
+        sec_cells = 10 if w >= 78 else 6
+        tail_parts = [hmeter(*m, cells=sec_cells, label_width=5 if i == 0 else 0)
+                      for i, m in enumerate(meters[1:])] + meta_extras()
+        row4 = paint("  ·  ", "frame").join(tail_parts) if tail_parts else paint("ready", "dim")
+        return [row0, row1, row2, row3, row4]
 
     def card(total):
-        # Rounded card: title in the top edge, quote in the bottom edge.
-        w = max(40, min(total, 80))
-        inner = w - 4
+        # Dark Mode Outlined Card: whisper-quiet accent-tinted rounded frame.
+        w = max(52, min(total, 92))
+        inner = w - 6  # │  <content>  │
 
         def edge(text):
             return paint(text, "accent_dim")
 
         def line(content):
             content = clip(content, inner)
-            return edge("│") + " " + content + " " * max(0, inner - width(content)) + " " + edge("│")
+            return edge("│") + "  " + content + " " * max(0, inner - width(content)) + "  " + edge("│")
 
-        title = (" " + paint(name_text, "accent", True) + " " + paint(person, "muted") +
-                 edge(" · ") + paint(display, display_tone, True) + ' ' + fast_badge + " ")
-        top = edge("╭─") + title + edge("─" * max(1, w - 3 - width(title))) + edge("╮")
-        meters = "   ".join(meter(*m, cells=6 if i else 10, full="▰", empty="▱")
-                           for i, m in enumerate(usage()))
-        if width(meters) > inner:  # quota reset countdowns go first when space is short
-            meters = "   ".join(meter(*(m if i == 0 else (*m[:2], "", m[3])), cells=6 if i else 10,
-                                      full="▰", empty="▱") for i, m in enumerate(usage()))
-        right = paint(cost_text, "muted") if not quota_known and cost_text else ""
-        tail = " " + paint(speed_text, "muted") + " "
-        quote_part = " " + clip(quote_text, max(4, w - width(tail) - 8)) + " "
-        bottom = (edge("╰─") + quote_part + edge("─" * max(1, w - 4 - width(quote_part) - width(tail))) +
-                  tail + edge("─╯"))
+        title_l = " " + paint(name_text, marker_tone, True) + person_sm + fast_sm + " "
+        title_r = " " + live_status + " "
+        top_fill = max(1, w - 4 - width(title_l) - width(title_r))
+        top = edge("╭─") + title_l + edge("─" * top_fill) + title_r + edge("─╮")
+        meters = usage()
+        m_cells = 14 if inner >= 72 else 9
+        s_cells = 8 if inner >= 72 else 5
+        meter_str = paint("  ·  ", "frame").join(
+            hmeter(*m, cells=s_cells if i else m_cells) for i, m in enumerate(meters))
+        if width(meter_str) > inner:
+            meter_str = paint("  ·  ", "frame").join(
+                hmeter(*(m if i == 0 else (m[0], m[1], "", m[3], m[4])),
+                       cells=s_cells if i else m_cells) for i, m in enumerate(meters))
+        extras = paint(" · ", "frame").join(meta_extras())
+        tail = (" " + speed_styled + " ") if speed_styled else ""
+        q_room = max(6, w - width(tail) - (7 if tail else 5))
+        quote_part = " " + clip(quote_text, q_room) + " "
+        bot_fill = max(1, w - (4 if tail else 3) - width(quote_part) - width(tail))
+        bottom = edge("╰─") + quote_part + edge("─" * bot_fill) + tail + (edge("─╯") if tail else edge("╯"))
+        path_room = inner - (width(git_styled) + 3 if git_styled else 0)
         return [top,
-                line(spread(paint(fit(path or "?", inner - width(git_label) - 3), "text"),
-                            paint(git_label, git_tone), inner)),
-                line(spread(paint(core, "text"), paint(access, mode_tone, True), inner)),
-                line(spread(meters, right, inner) if width(meters) + width(right) + 2 <= inner
-                     else meters),
+                line(spread(styled_path(path, path_room), git_styled, inner)),
+                line(spread(styled_core(inner - width(mode_styled) - 3), mode_styled, inner)),
+                line(spread(meter_str, extras, inner) if extras and width(meter_str) + width(extras) + 2 <= inner
+                     else meter_str),
                 bottom]
 
-    def pill(text, bg, fg="ink", bold=True):
-        return (rgb("\ue0b6", PALETTE[bg], enabled) +
-                rgb(f" {text} ", PALETTE[fg], enabled, PALETTE[bg], bold) +
-                rgb("\ue0b4", PALETTE[bg], enabled))
+    def badge(text, tone, fg=None, bold=True):
+        """Seamless tonal micro-badge without broken Powerline half-circles."""
+        if not enabled:
+            return f"[{text}]"
+        if tone == "surface":
+            bg_rgb = PALETTE["surface"]
+            fg_rgb = PALETTE[fg or "text"]
+        else:
+            fg_rgb = PALETTE[fg or tone]
+            bg_rgb = PALETTE["accent_tint"] if tone == "accent" else _tonal_bg(PALETTE[tone], 0.17)
+        return rgb(f" {text} ", fg_rgb, enabled, bg_rgb, bold)
 
     def pills(total):
-        # Rounded pills (Nerd Font half circles); accent pill carries the name.
+        # Soft Tonal Micro-Badges: flat dark-mode chips + crisp geometric bar.
+        w = max(56, min(total, 96))
         meters = usage()
-        status = [pill(f"{m[0].upper()} {m[1]:.0f}%" if m[1] is not None else f"{m[0].upper()} n/a",
-                       "dark", m[3] or level_color(m[1])) for m in meters[1:]]
-        if not quota_known and cost_text:
-            status.append(pill(cost_text, "dark", "text", False))
-        status.append(pill(speed_text, "dark", "muted", False))
         ctx = meters[0]
-        return [pill(name_text, "accent") + " " + pill(display, display_tone) + ' ' + fast_badge + "  " + quote_text,
-                pill(fit(path or "?", max(16, total - width(git_label) - 10)), "dark", "text", False) +
-                " " + pill(git_label, "dark", git_tone),
-                pill(core, "dark", "text", False) + " " + pill(access, "dark", mode_tone),
-                pill(f"CTX {ctx[1]:.0f}%" if ctx[1] is not None else "CTX n/a", "dark",
-                     level_color(ctx[1])) + " " + bar(ctx[1], None, 24, "▰", "▱") +
-                paint(f"  {ctx[2]}" if ctx[2] else "", "muted"),
-                " ".join(status)]
+        ctx_tone = level_color(ctx[1])
+        ctx_label = f"CTX {ctx[1]:.0f}%" if ctx[1] is not None else "CTX —"
+        status_chips = []
+        for m in meters[1:]:
+            mtone = m[4] or level_color(m[1])
+            mlabel = f"{m[0]} {m[1]:.0f}%" if m[1] is not None else f"{m[0]} —"
+            if m[2] and m[1] is not None:
+                mlabel += f" · {m[2]}"
+            status_chips.append(badge(mlabel, mtone if m[1] is not None else "surface",
+                                      fg=mtone if m[1] is not None else "dim",
+                                      bold=m[1] is not None))
+        if cost_text and (not quota_known or agent == "agy"):
+            status_chips.append(badge(cost_text, "surface", fg="subtext", bold=False))
+        if agy_extras:
+            status_chips.append(badge(agy_extras, "cyan", fg="cyan", bold=False))
+        if speed_plain:
+            status_chips.append(badge(speed_plain, "surface", fg="subtext", bold=False))
+        git_chip = badge(git_label, git_tone, fg=git_tone, bold=bool(git and git[1])) if git_label else ""
+        mode_chip = badge(access, "red" if access == "BYPASS" else "surface",
+                          fg="red" if access == "BYPASS" else "subtext",
+                          bold=access == "BYPASS")
+        head = badge(name_text, marker_tone) + " " + badge(f"{dot} {state}", state_tone) + fast_sm
+        row0 = spread(head, clip(quote_text, max(10, w - width(head) - 3)), w)
+        path_room = max(18, w - (width(git_chip) + 3 if git_chip else 0))
+        row1 = spread(styled_path(path, path_room), git_chip, w)
+        row2 = badge(core, "surface", fg="text", bold=False) + " " + mode_chip
+        ctx_cells = max(12, min(22, w - 28))
+        row3 = (badge(ctx_label, ctx_tone if ctx[1] is not None else "surface",
+                      fg=ctx_tone if ctx[1] is not None else "dim") + "  " +
+                pill_bar(ctx[1], enabled, ctx_cells) +
+                (paint(f"  {ctx[2]}", "muted") if ctx[2] else ""))
+        row4 = " ".join(status_chips)
+        return [row0, row1, row2, row3, row4]
 
-    style = selection['style']
+    def surface_box(text, box_w, bg_key="surface", align="left"):
+        """Fill a tonal container strip with consistent background elevation."""
+        clipped = clip(text, max(1, box_w - 2))
+        if not enabled:
+            return f" {clipped} "
+        bg = PALETTE[bg_key]
+        pad = " " * max(0, box_w - 2 - width(clipped))
+        bg_code = "\x1b[48;2;%d;%d;%dm" % bg
+        inner = clipped.replace(RESET, RESET + bg_code)
+        body = (pad + inner) if align == "right" else (inner + pad)
+        return bg_code + " " + body + " " + RESET
+
+    def dot_bar(pct, dots=10, tone=None):
+        """Swiss micro-dot progress matrix (● / ◦) for the zen editorial layout."""
+        if pct is None:
+            return paint("◦" * dots, "dark")
+        filled = min(dots, max(1 if pct > 0 else 0, round(pct * dots / 100)))
+        col = tone or level_color(pct)
+        if not enabled:
+            return "●" * filled + "◦" * (dots - filled)
+        return paint("●" * filled, col) + paint("◦" * (dots - filled), "dark")
+
+    def scoreboard(total):
+        # Modern Telemetry Broadcast Strip: crisp accent header + geometric bars, zero bloat.
+        w = max(56, min(total, 96))
+        header_left = paint("▌ ", marker_tone, True) + paint(name_text, marker_tone, True) + person_sm + fast_sp
+        banner = surface_box(spread(header_left, live_status, w - 2), w, "accent_tint")
+        path_room = w - 6 - (width(git_styled) + 3 if git_styled else 0)
+        place = spread(paint("DIR  ", "label") + styled_path(path, path_room), git_styled, w)
+        spec_right = mode_styled + (paint("  ·  ", "frame") + speed_styled if speed_styled else "")
+        spec_row = spread(paint("MDL  ", "label") + styled_core(max(12, w - width(spec_right) - 8)),
+                          spec_right, w)
+        meters = usage()
+        ctx = meters[0]
+        ctx_cells = max(14, min(24, w - 34))
+        ctx_badge = chip("CTX", level_color(ctx[1]) if ctx[1] is not None else "muted", enabled)
+        ctx_row = (ctx_badge + "  " + pill_bar(ctx[1], enabled, ctx_cells) + "  " +
+                   readout(ctx[1], ctx[2], False))
+        tiles = []
+        for m in meters[1:]:
+            mtone = m[4] or level_color(m[1])
+            mval = paint(f"{m[1]:3.0f}%", mtone, True) if m[1] is not None else paint("  —", "dim")
+            tile = paint(m[0], "label") + " " + mval
+            if m[2] and m[1] is not None:
+                tile += paint(f" {m[2]}", "muted")
+            tiles.append(tile)
+        tiles.extend(meta_extras())
+        stat_strip = paint("  │  ", "frame").join(tiles)
+        q_room = w - width(stat_strip) - 4
+        bottom = spread(stat_strip, clip(quote_text, q_room), w) if q_room >= 12 else stat_strip
+        return [banner, place, spec_row, ctx_row, bottom]
+
+    def cyber(total):
+        # Neo-Tokyo Precision Telemetry: sleek diamond markers, diagonal hairlines, pill bars.
+        w = max(56, min(total, 96))
+        sep = paint("  ╱  ", "dark")
+        status_box = paint("⟨ ", "accent_dim") + live_status + paint(" ⟩", "accent_dim")
+        head_left = paint("◆ ", marker_tone, True) + paint(name_text, marker_tone, True) + person_sm + fast_sm
+        row0 = spread(head_left, status_box, w)
+        path_room = max(16, w - (width(git_styled) + 5 if git_styled else 0) - width(mode_styled) - 8)
+        row1_left = paint("◇ ", "cyan") + styled_path(path, path_room) + (sep + git_styled if git_styled else "")
+        row1 = spread(row1_left, mode_styled, w)
+        row2 = spread(paint("◇ ", marker_tone) + styled_core(max(14, w - width(speed_styled) - 6)), speed_styled, w)
+        meters = usage()
+        ctx = meters[0]
+        ctx_cells = max(10, min(18, w - 48)) if len(meters) > 1 else max(14, min(24, w - 26))
+        row3_parts = [pmeter(*ctx, cells=ctx_cells)]
+        if len(meters) > 1:
+            row3_parts.append(pmeter(*meters[1], cells=8 if w >= 78 else 5))
+        row3 = sep.join(row3_parts)
+        tail_items = [pmeter(*m, cells=8 if w >= 78 else 5) for m in meters[2:]] + meta_extras()
+        tail_left = sep.join(tail_items)
+        q_room = w - width(tail_left) - 6
+        row4 = (tail_left + sep + clip(quote_text, max(10, q_room))) if (tail_left and q_room >= 12) else (
+            tail_left or clip(quote_text, w))
+        return [row0, row1, row2, row3, row4]
+
+    def glass(total):
+        # Translucent Layered Bento: alternating elevated dark strips and airy open rows.
+        w = max(56, min(total, 94))
+        head_l = paint("▎ ", marker_tone, True) + paint(name_text, marker_tone, True) + person_sm + fast_sm
+        row0 = surface_box(spread(head_l, live_status, w - 2), w, "surface")
+        path_room = max(18, w - (width(git_styled) + 4 if git_styled else 2))
+        row1 = " " + spread(styled_path(path, path_room), git_styled, w - 2)
+        right_meta = mode_styled + (paint("  ·  ", "frame") + speed_styled if speed_styled else "")
+        row2 = " " + spread(styled_core(max(16, w - width(right_meta) - 4)), right_meta, w - 2)
+        meters = usage()
+        ctx = meters[0]
+        ctx_cells = max(12, min(22, w - 46)) if len(meters) > 1 else max(14, min(26, w - 30))
+        strip_l = hmeter(*ctx, cells=ctx_cells)
+        strip_r = hmeter(*meters[1], cells=8 if w >= 78 else 5) if len(meters) > 1 else ""
+        row3 = surface_box(spread(strip_l, strip_r, w - 2) if strip_r and width(strip_l) + width(strip_r) + 4 <= w - 2
+                           else strip_l, w, "surface")
+        bot_items = [hmeter(*m, cells=8 if w >= 78 else 5) for m in meters[2:]] + meta_extras()
+        bot_left = paint("  ·  ", "frame").join(bot_items)
+        q_room = w - 2 - width(bot_left) - 4
+        row4 = " " + (spread(bot_left, clip(quote_text, q_room), w - 2) if (bot_left and q_room >= 12)
+                      else (bot_left or clip(quote_text, w - 2)))
+        return [row0, row1, row2, row3, row4]
+
+    def zen(total):
+        # Japanese Editorial / Teenage Engineering Micro-Dot: serene whitespace & ●/◦ gauges.
+        w = max(56, min(total, 92))
+        head = paint(name_text, marker_tone, True) + person_sp + fast_sp
+        row0 = spread(head, live_status, w)
+        path_room = w - (width(git_styled) + 4 if git_styled else 0)
+        row1 = spread(styled_path(path, path_room), git_styled, w)
+        row2 = spread(styled_core(w - width(mode_styled) - 4), mode_styled, w)
+        meters = usage()
+        ctx = meters[0]
+        ctx_val = paint(f"{ctx[1]:3.0f}%", level_color(ctx[1]), True) if ctx[1] is not None else paint("  —", "dim")
+        row3_parts = [paint("CTX", "label") + " " + dot_bar(ctx[1], 12) + " " + ctx_val +
+                      (paint(f"  {ctx[2]}", "muted") if ctx[2] else "")]
+        if len(meters) > 1:
+            m1 = meters[1]
+            m1_tone = m1[4] or level_color(m1[1])
+            m1_val = paint(f"{m1[1]:3.0f}%", m1_tone, True) if m1[1] is not None else paint("  —", "dim")
+            row3_parts.append(paint(m1[0], "label") + " " + dot_bar(m1[1], 8, m1[4]) + " " + m1_val)
+        row3 = paint("   ·   ", "frame").join(row3_parts)
+        bot_parts = []
+        for m in meters[2:]:
+            mtone = m[4] or level_color(m[1])
+            mval = paint(f"{m[1]:3.0f}%", mtone, True) if m[1] is not None else paint("  —", "dim")
+            bot_parts.append(paint(m[0], "label") + " " + dot_bar(m[1], 8, m[4]) + " " + mval +
+                             (paint(f" {m[2]}", "muted") if m[2] and m[1] is not None else ""))
+        bot_parts.extend(meta_extras())
+        if speed_styled:
+            bot_parts.append(speed_styled)
+        bot_left = paint("  ·  ", "frame").join(bot_parts)
+        q_room = w - width(bot_left) - 4
+        row4 = spread(bot_left, clip(quote_text, q_room), w) if q_room >= 12 else bot_left
+        return [row0, row1, row2, row3, row4]
+
+    style = selection["style"]
     if style == "random":
         # Like the cast: stable per session, different across sessions.
-        style = STYLES[zlib.crc32((data.get("session_id") or cwd or "x").encode()) % len(STYLES)]
+        style = STYLES[zlib.crc32((raw_session_id or cwd or "x").encode()) % len(STYLES)]
     layouts = {"minimal": minimal, "card": card, "pill": pills,
+               "scoreboard": scoreboard, "cyber": cyber, "glass": glass, "zen": zen,
                "mecha": lambda total: panel(total, avatar_mode != "small" and columns >= 110)}
 
     avatar_mode = os.environ.get("CLAUDE_STATUSLINE_AVATAR", "auto").lower()
     png = cast_png or Path(__file__).parent / "assets" / "png" / f"{portrait_stem}.png"
     if enabled and avatar_mode != "compact" and columns >= 60 and lines >= 12:
         avatar_width = AVATAR[0]
-        rows = layouts.get(style, layouts["mecha"])(max(40, min(columns - avatar_width - 3, 120)))
+        rows = layouts.get(style, layouts["mecha"])(max(44, min(columns - avatar_width - 3, 120)))
         marker_prefix = rows[0].partition(marker)[0] if marker in rows[0] else ""
         image_offset = avatar_width + 2 + width(ESCAPE.sub("", marker_prefix))
         avatar = None
         if data.get("_text_panel_only"):
             return "\n".join(clip(row, columns) for row in rows)
-        if protocol == "kitty" and kitty_ready(portrait_key, data.get("session_id") or ""):
-            avatar = kitty_rows(portrait_key)
+        if protocol == "kitty" and kitty_ready(portrait_key, raw_session_id):
+            avatar = kitty_slot_rows(kitty_rgb_id(portrait_key)) if _is_rex_env() else kitty_rows(portrait_key)
         elif png.is_file() and protocol == "iterm":
             # Braille blanks survive Claude Code trimming leading spaces;
             # draw_image_later fills the area with the PNG.
@@ -1187,13 +2116,19 @@ def render(data, now=None, forced=None):
 
     def plain(label, value, note=""):
         return f"{label} " + gauge(value, False, 10) + " " + (
-            f"{value:03.0f}%" if value is not None else "N/A") + (f" {note}" if note else "")
+            f"{value:3.0f}%" if value is not None else "—") + (f" {note}" if note else "")
 
-    git_text = (git[0] + (" *" if git[1] else "")) if git else "NO REPO"
-    first = paint(f"🍥 {face}", marker_tone, True) + "  " + paint(marker, marker_tone, True) + \
-        f" · {display} · {state} " + fast_badge + f" · {quote(now, quotes)}"
-    second = f"GIT {git_text} │ CORE {core} │ " + plain("CTX", pct, ctx_note)
-    third = plain("5H", q5, q5_reset) + " │ " + plain("7D", q7, q7_reset)
+    git_text = (git[0] + (" •" if git[1] else "")) if git else ""
+    first_bits = [paint(marker, marker_tone, True), display, state]
+    if fast_badge:
+        first_bits.append(fast_badge)
+    first_bits.append(quote_raw)
+    first = " · ".join(first_bits)
+    second = " · ".join(part for part in (git_text, core, plain("CTX", pct, ctx_note)) if part)
+    third_bits = [plain("5H", q5, q5_reset), plain("7D", q7, q7_reset)]
+    if speed_plain:
+        third_bits.append(speed_plain)
+    third = " · ".join(third_bits)
     return "\n".join(clip(row, columns) for row in (first, second, third))
 
 

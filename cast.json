@@ -805,7 +805,7 @@
   "labels": {
    "done": "FUFUFU~",
    "tool": "SHOOT TO KILL",
-   "power": "HOLLOW",
+   "power": "BANKAI",
    "error": "EHHH!?",
    "wait": "HELLO CHAT",
    "idle": "NOM NOM",
@@ -866,10 +866,14 @@
     "who": "orihime"
    },
    "power": {
-    "provider": "giphy",
-    "id": "PhrRkLx4bHxGsEQ7JV",
-    "url": "https://media.giphy.com/media/PhrRkLx4bHxGsEQ7JV/giphy.gif",
-    "who": "ichigo"
+    "provider": "tenor",
+    "id": "ruMhYlVzGKM",
+    "url": "https://media.tenor.com/ruMhYlVzGKMAAAAC/ichigo-ichigo-vs-grimmjow.gif",
+    "who": "ichigo",
+    "focus": [
+     0.5,
+     0.44
+    ]
    }
   }
  },
@@ -1007,6 +1011,708 @@
     "id": "518502135354267808",
     "url": "https://media.tenor.com/BzIW8ekSmKAAAAAi/rengoku.gif",
     "who": "rengoku"
+   }
+  }
+ },
+ "nba": {
+  "marker": "NBA",
+  "name": "NBA 传奇",
+  "accent": [
+   255,
+   199,
+   44
+  ],
+  "mask": "circle",
+  "members": {
+   "curry": {
+    "marker": "STEPHEN·CURRY",
+    "name": "库里",
+    "quotes": [
+     [
+      "Night night.",
+      "晚安。"
+     ],
+     [
+      "I can do all things.",
+      "我无所不能。"
+     ]
+    ]
+   },
+   "lebron": {
+    "marker": "LEBRON·JAMES",
+    "name": "詹姆斯",
+    "quotes": [
+     [
+      "Strive for greatness.",
+      "全力以赴，追求卓越。"
+     ],
+     [
+      "Nothing is given. Everything is earned.",
+      "没有什么是理所当然的，一切都要靠自己争取。"
+     ]
+    ]
+   },
+   "kobe": {
+    "marker": "KOBE·BRYANT",
+    "name": "科比",
+    "quotes": [
+     [
+      "Job's not finished.",
+      "工作还没结束。"
+     ],
+     [
+      "Mamba Mentality.",
+      "曼巴精神。"
+     ]
+    ]
+   },
+   "jordan": {
+    "marker": "MICHAEL·JORDAN",
+    "name": "乔丹",
+    "quotes": [
+     [
+      "And I took that personally.",
+      "我把这当成了私人恩怨。"
+     ],
+     [
+      "Limits, like fears, are often just an illusion.",
+      "极限就像恐惧一样，往往只是幻觉。"
+     ]
+    ]
+   }
+  },
+  "quotes": [
+   [
+    "Night night.",
+    "晚安。"
+   ],
+   [
+    "Job's not finished.",
+    "工作还没结束。"
+   ],
+   [
+    "Strive for greatness.",
+    "全力以赴，追求卓越。"
+   ],
+   [
+    "And I took that personally.",
+    "我把这当成了私人恩怨。"
+   ]
+  ],
+  "labels": {
+   "done": "NIGHT NIGHT",
+   "idle": "THE GOAT",
+   "sleep": "CHILL",
+   "think": "LOCKED IN",
+   "talk": "SPLASH",
+   "tool": "AIR JORDAN",
+   "wait": "SALUTE",
+   "error": "FOUL?!",
+   "power": "MAMBA MODE"
+  },
+  "states": {
+   "done": {
+    "provider": "tenor",
+    "id": "-aKJsvWz57E",
+    "url": "https://media.tenor.com/-aKJsvWz57EAAAAC/basket.gif",
+    "who": "curry",
+    "focus": [
+     0.52,
+     0.35
+    ]
+   },
+   "idle": {
+    "provider": "tenor",
+    "id": "5SEj4A14WDA",
+    "url": "https://media.tenor.com/5SEj4A14WDAAAAAC/mj-michael-jordan.gif",
+    "who": "jordan",
+    "focus": [
+     0.45,
+     0.42
+    ]
+   },
+   "sleep": {
+    "provider": "tenor",
+    "id": "1eXmp6t0o4E",
+    "url": "https://media.tenor.com/1eXmp6t0o4EAAAAC/kobe-straight-face.gif",
+    "who": "kobe",
+    "focus": [
+     0.5,
+     0.42
+    ]
+   },
+   "think": {
+    "provider": "tenor",
+    "id": "0OLbcKzsxuE",
+    "url": "https://media.tenor.com/0OLbcKzsxuEAAAAC/kobe-bryant-kobe.gif",
+    "who": "kobe",
+    "focus": [
+     0.52,
+     0.35
+    ]
+   },
+   "talk": {
+    "provider": "tenor",
+    "id": "Ey2aRwnbSJ4",
+    "url": "https://media.tenor.com/Ey2aRwnbSJ4AAAAC/steph-curry-stephen-curry.gif",
+    "who": "curry",
+    "focus": [
+     0.5,
+     0.4
+    ]
+   },
+   "tool": {
+    "provider": "tenor",
+    "id": "us39xasnSsU",
+    "url": "https://media.tenor.com/us39xasnSsUAAAAC/gkg2008.gif",
+    "who": "jordan",
+    "focus": [
+     0.55,
+     0.45
+    ]
+   },
+   "wait": {
+    "provider": "tenor",
+    "id": "b2UTwWFJNg4",
+    "url": "https://media.tenor.com/b2UTwWFJNg4AAAAC/salute-lebron-james.gif",
+    "who": "lebron",
+    "focus": [
+     0.5,
+     0.38
+    ]
+   },
+   "error": {
+    "provider": "tenor",
+    "id": "_SzM7v8Fnc4",
+    "url": "https://media.tenor.com/_SzM7v8Fnc4AAAAC/lebron-james-shocked-face.gif",
+    "who": "lebron",
+    "focus": [
+     0.5,
+     0.42
+    ]
+   },
+   "power": {
+    "provider": "tenor",
+    "id": "Alah2Goh5Nc",
+    "url": "https://media.tenor.com/Alah2Goh5NcAAAAC/kobe-bryant-kobe.gif",
+    "who": "kobe",
+    "focus": [
+     0.5,
+     0.4
+    ]
+   }
+  }
+ },
+ "kuroko": {
+  "marker": "KUROKO",
+  "name": "黑子的篮球",
+  "accent": [
+   95,
+   195,
+   255
+  ],
+  "mask": "circle",
+  "members": {
+   "kuroko": {
+    "marker": "KUROKO·TETSUYA",
+    "name": "黑子哲也",
+    "quotes": [
+     [
+      "I am a shadow.",
+      "我是影子。"
+     ],
+     [
+      "Misdirection!",
+      "视线诱导！"
+     ]
+    ]
+   },
+   "kagami": {
+    "marker": "KAGAMI·TAIGA",
+    "name": "火神大我",
+    "quotes": [
+     [
+      "Meteor Jam!",
+      "流星灌篮！"
+     ],
+     [
+      "The stronger the opponent, the more fired up I get!",
+      "对手越强，我就越兴奋！"
+     ]
+    ]
+   },
+   "akashi": {
+    "marker": "AKASHI·SEIJURO",
+    "name": "赤司征十郎",
+    "quotes": [
+     [
+      "My orders are absolute.",
+      "我的命令是绝对的。"
+     ],
+     [
+      "Emperor Eye.",
+      "天帝之眼。"
+     ]
+    ]
+   },
+   "aomine": {
+    "marker": "AOMINE·DAIKI",
+    "name": "青峰大辉",
+    "quotes": [
+     [
+      "The only one who can beat me is me.",
+      "能赢我的，只有我自己。"
+     ],
+     [
+      "Formless shot!",
+      "无定式投篮！"
+     ]
+    ]
+   }
+  },
+  "quotes": [
+   [
+    "I am a shadow.",
+    "我是影子。"
+   ],
+   [
+    "The only one who can beat me is me.",
+    "能赢我的，只有我自己。"
+   ],
+   [
+    "My orders are absolute.",
+    "我的命令是绝对的。"
+   ],
+   [
+    "Meteor Jam!",
+    "流星灌篮！"
+   ]
+  ],
+  "labels": {
+   "done": "NICE PASS",
+   "idle": "SHADOW",
+   "sleep": "ZZZ",
+   "think": "EMPEROR EYE",
+   "talk": "MISDIRECTION",
+   "tool": "METEOR JAM",
+   "wait": "PASS IT!",
+   "error": "EH?!",
+   "power": "THE ZONE"
+  },
+  "states": {
+   "done": {
+    "provider": "tenor",
+    "id": "sjqiwUEe8CI",
+    "url": "https://media.tenor.com/sjqiwUEe8CIAAAAC/aomine-daiki-fist-bump.gif",
+    "who": "aomine",
+    "focus": [
+     0.48,
+     0.42
+    ]
+   },
+   "idle": {
+    "provider": "tenor",
+    "id": "uY5aNx6wflo",
+    "url": "https://media.tenor.com/uY5aNx6wfloAAAAC/kuroko-no-basket.gif",
+    "who": "kuroko",
+    "focus": [
+     0.5,
+     0.42
+    ]
+   },
+   "sleep": {
+    "provider": "tenor",
+    "id": "WBSsx34lZPE",
+    "url": "https://media.tenor.com/WBSsx34lZPEAAAAC/aomine-reverse.gif",
+    "who": "aomine"
+   },
+   "think": {
+    "provider": "tenor",
+    "id": "TkpIcW1DVRY",
+    "url": "https://media.tenor.com/TkpIcW1DVRYAAAAC/akashi-akashi-seijuro.gif",
+    "who": "akashi"
+   },
+   "talk": {
+    "provider": "tenor",
+    "id": "M1bsqf1OhRQ",
+    "url": "https://media.tenor.com/M1bsqf1OhRQAAAAC/anime-kuroko.gif",
+    "who": "kuroko"
+   },
+   "tool": {
+    "provider": "tenor",
+    "id": "Ywot9OHw79A",
+    "url": "https://media.tenor.com/Ywot9OHw79AAAAAC/kagami.gif",
+    "who": "kagami",
+    "focus": [
+     0.52,
+     0.45
+    ]
+   },
+   "wait": {
+    "provider": "tenor",
+    "id": "hQSLXF5QOc4",
+    "url": "https://media.tenor.com/hQSLXF5QOc4AAAAC/kuroko-no-basket-kagami-taiga.gif",
+    "who": "kagami",
+    "focus": [
+     0.5,
+     0.44
+    ]
+   },
+   "error": {
+    "provider": "tenor",
+    "id": "ax-pC7rsxls",
+    "url": "https://media.tenor.com/ax-pC7rsxlsAAAAC/kurokos-basketball-what.gif",
+    "who": "kuroko",
+    "focus": [
+     0.45,
+     0.44
+    ]
+   },
+   "power": {
+    "provider": "tenor",
+    "id": "tdbH0JqiOsk",
+    "url": "https://media.tenor.com/tdbH0JqiOskAAAAC/kagami-aomine.gif",
+    "who": "kagami"
+   }
+  }
+ },
+ "slamdunk": {
+  "marker": "SLAM·DUNK",
+  "name": "灌篮高手",
+  "accent": [
+   235,
+   65,
+   65
+  ],
+  "mask": "circle",
+  "members": {
+   "sakuragi": {
+    "marker": "SAKURAGI·HANAMICHI",
+    "name": "樱木花道",
+    "quotes": [
+     [
+      "Because I'm a genius!",
+      "因为我是天才！"
+     ],
+     [
+      "Rebound King Sakuragi!",
+      "篮板王樱木花道！"
+     ]
+    ]
+   },
+   "rukawa": {
+    "marker": "RUKAWA·KAEDE",
+    "name": "流川枫",
+    "quotes": [
+     [
+      "Do-aho.",
+      "大白痴。"
+     ],
+     [
+      "Just give me the ball.",
+      "把球传给我。"
+     ]
+    ]
+   },
+   "mitsui": {
+    "marker": "MITSUI·HISASHI",
+    "name": "三井寿",
+    "quotes": [
+     [
+      "Coach, I want to play basketball...",
+      "教练，我想打篮球……"
+     ],
+     [
+      "I am Hisashi Mitsui, the man who never gives up.",
+      "我是永不放弃的男人三井寿！"
+     ]
+    ]
+   }
+  },
+  "quotes": [
+   [
+    "Because I'm a genius!",
+    "因为我是天才！"
+   ],
+   [
+    "Coach, I want to play basketball...",
+    "教练，我想打篮球……"
+   ],
+   [
+    "Do-aho.",
+    "大白痴。"
+   ],
+   [
+    "Rebound King Sakuragi!",
+    "篮板王樱木花道！"
+   ]
+  ],
+  "labels": {
+   "done": "GENIUS!",
+   "idle": "SHOOTER",
+   "sleep": "DO-AHO",
+   "think": "REBOUND",
+   "talk": "AHAHAHA",
+   "tool": "3-POINTER",
+   "wait": "OI!",
+   "error": "NANI?!",
+   "power": "ACE MODE"
+  },
+  "states": {
+   "done": {
+    "provider": "tenor",
+    "id": "ZRmKGlWN4XE",
+    "url": "https://media.tenor.com/ZRmKGlWN4XEAAAAC/sakuragi-hanamichi.gif",
+    "who": "sakuragi",
+    "focus": [
+     0.5,
+     0.44
+    ]
+   },
+   "idle": {
+    "provider": "tenor",
+    "id": "X6ckXTeUcgI",
+    "url": "https://media.tenor.com/X6ckXTeUcgIAAAAC/mitsui-slam-dunk.gif",
+    "who": "mitsui",
+    "focus": [
+     0.5,
+     0.42
+    ]
+   },
+   "sleep": {
+    "provider": "tenor",
+    "id": "aUuRJoe8PM8",
+    "url": "https://media.tenor.com/aUuRJoe8PM8AAAAC/rukawa-kaede.gif",
+    "who": "rukawa",
+    "focus": [
+     0.4,
+     0.42
+    ]
+   },
+   "think": {
+    "provider": "tenor",
+    "id": "3kt6Nrfm1R0",
+    "url": "https://media.tenor.com/3kt6Nrfm1R0AAAAC/sakuragi-slam-dunk.gif",
+    "who": "sakuragi",
+    "focus": [
+     0.52,
+     0.42
+    ]
+   },
+   "talk": {
+    "provider": "tenor",
+    "id": "UcYOQy5j9-s",
+    "url": "https://media.tenor.com/UcYOQy5j9-sAAAAC/sakuragi-tease.gif",
+    "who": "sakuragi"
+   },
+   "tool": {
+    "provider": "tenor",
+    "id": "4FOnIc-5ElY",
+    "url": "https://media.tenor.com/4FOnIc-5ElYAAAAC/mitsui-slam-dunk.gif",
+    "who": "mitsui",
+    "focus": [
+     0.5,
+     0.42
+    ]
+   },
+   "wait": {
+    "provider": "tenor",
+    "id": "VpDsVzNmJgE",
+    "url": "https://media.tenor.com/VpDsVzNmJgEAAAAC/shy.gif",
+    "who": "sakuragi"
+   },
+   "error": {
+    "provider": "tenor",
+    "id": "AU7uXaJ-n4s",
+    "url": "https://media.tenor.com/AU7uXaJ-n4sAAAAC/sakuragi-hanamichi.gif",
+    "who": "sakuragi",
+    "focus": [
+     0.52,
+     0.44
+    ]
+   },
+   "power": {
+    "provider": "tenor",
+    "id": "bEmbi9kuoZI",
+    "url": "https://media.tenor.com/bEmbi9kuoZIAAAAC/slam-dunk-the-first-slam-dunk-movie.gif",
+    "who": "rukawa"
+   }
+  }
+ },
+ "haikyu": {
+  "marker": "HAIKYU",
+  "name": "排球少年",
+  "accent": [
+   255,
+   130,
+   35
+  ],
+  "mask": "circle",
+  "members": {
+   "hinata": {
+    "marker": "HINATA·SHOYO",
+    "name": "日向翔阳",
+    "quotes": [
+     [
+      "I can fly!",
+      "我还能飞得更高！"
+     ],
+     [
+      "One more!",
+      "再来一球！"
+     ]
+    ]
+   },
+   "kageyama": {
+    "marker": "KAGEYAMA·TOBIO",
+    "name": "影山飞雄",
+    "quotes": [
+     [
+      "As long as I'm here, you're invincible!",
+      "只要有我在，你就是最强的！"
+     ],
+     [
+      "Boke, Hinata boke!",
+      "笨蛋，日向笨蛋！"
+     ]
+    ]
+   },
+   "oikawa": {
+    "marker": "OIKAWA·TOORU",
+    "name": "及川彻",
+    "quotes": [
+     [
+      "Talent is something you make bloom.",
+      "才能是可以开花结果的！"
+     ],
+     [
+      "Yahoo~",
+      "呀吼~"
+     ]
+    ]
+   },
+   "bokuto": {
+    "marker": "BOKUTO·KOTARO",
+    "name": "木兔光太郎",
+    "quotes": [
+     [
+      "Hey Hey Hey!",
+      "Hey Hey Hey!"
+     ],
+     [
+      "This is the moment you get hooked on volleyball!",
+      "这就是爱上排球的瞬间！"
+     ]
+    ]
+   }
+  },
+  "quotes": [
+   [
+    "I can fly!",
+    "我还能飞得更高！"
+   ],
+   [
+    "As long as I'm here, you're invincible!",
+    "只要有我在，你就是最强的！"
+   ],
+   [
+    "Talent is something you make bloom.",
+    "才能是可以开花结果的！"
+   ],
+   [
+    "Hey Hey Hey!",
+    "Hey Hey Hey!"
+   ]
+  ],
+  "labels": {
+   "done": "NICE KILL!",
+   "idle": "CHILL",
+   "sleep": "RESTING",
+   "think": "NEXT BALL",
+   "talk": "HEY HEY HEY",
+   "tool": "QUICK TOSS",
+   "wait": "YAHOO~",
+   "error": "NO WAY!",
+   "power": "FLY HIGH"
+  },
+  "states": {
+   "done": {
+    "provider": "tenor",
+    "id": "-kCGl6m6AKc",
+    "url": "https://media.tenor.com/-kCGl6m6AKcAAAAC/anime-haikyuu.gif",
+    "who": "hinata",
+    "focus": [
+     0.5,
+     0.42
+    ]
+   },
+   "idle": {
+    "provider": "tenor",
+    "id": "r3ZgV1dI7pc",
+    "url": "https://media.tenor.com/r3ZgV1dI7pcAAAAC/oikawa-haikyuu.gif",
+    "who": "oikawa",
+    "focus": [
+     0.5,
+     0.42
+    ]
+   },
+   "sleep": {
+    "provider": "tenor",
+    "id": "PLHo4h87YaI",
+    "url": "https://media.tenor.com/PLHo4h87YaIAAAAC/cute-boy.gif",
+    "who": "hinata",
+    "focus": [
+     0.5,
+     0.5
+    ]
+   },
+   "think": {
+    "provider": "tenor",
+    "id": "ukIqvcwQjmM",
+    "url": "https://media.tenor.com/ukIqvcwQjmMAAAAC/cute-boy.gif",
+    "who": "hinata"
+   },
+   "talk": {
+    "provider": "tenor",
+    "id": "4D0yU-tKtUQ",
+    "url": "https://media.tenor.com/4D0yU-tKtUQAAAAC/bokuto-koutarou.gif",
+    "who": "bokuto"
+   },
+   "tool": {
+    "provider": "tenor",
+    "id": "pSDJxxn9AFo",
+    "url": "https://media.tenor.com/pSDJxxn9AFoAAAAC/kageyama-tobio-anime.gif",
+    "who": "kageyama",
+    "focus": [
+     0.5,
+     0.42
+    ]
+   },
+   "wait": {
+    "provider": "tenor",
+    "id": "AL5WToXkPPk",
+    "url": "https://media.tenor.com/AL5WToXkPPkAAAAC/oikawa-haikyuu.gif",
+    "who": "oikawa",
+    "focus": [
+     0.5,
+     0.44
+    ]
+   },
+   "error": {
+    "provider": "tenor",
+    "id": "JUxMLDnsFdg",
+    "url": "https://media.tenor.com/JUxMLDnsFdgAAAAC/cute-boy.gif",
+    "who": "hinata"
+   },
+   "power": {
+    "provider": "tenor",
+    "id": "aBd6dRtTImA",
+    "url": "https://media.tenor.com/aBd6dRtTImAAAAAC/brace-for-impact-smash.gif",
+    "who": "hinata",
+    "focus": [
+     0.55,
+     0.42
+    ]
    }
   }
  }

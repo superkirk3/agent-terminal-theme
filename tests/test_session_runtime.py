@@ -61,7 +61,7 @@ class RunningSessionTest(unittest.TestCase):
                          'AGENT_THEME_STYLE': '', 'AGENT_THEME_ROTATION': 'activity',
                          'CLAUDE_STATUSLINE_CAST': '', 'CLAUDE_STATUSLINE_STYLE': ''}
             with patch.dict(os.environ, overrides):
-                config.save_selection(cast='luffy', style='mecha')
+                config.save_selection(cast='luffy', style='mecha', rotation='activity')
                 try:
                     for suffix in ('a', 'b'):
                         socket = root/f'tmux-{suffix}.sock'
@@ -72,6 +72,7 @@ class RunningSessionTest(unittest.TestCase):
                                       {'id': identity, 'source': 'cli', 'cwd': str(project)}})+'\n')
                         prefix = ['env', 'AGENT_THEME_TERMINAL=windowsterminal',
                                   'AGENT_THEME_PREFERENCES='+str(preferences), 'AGENT_THEME_CAST=', 'AGENT_THEME_STYLE=',
+                                  'AGENT_THEME_ROTATION=activity',
                                   'PYTHONPATH='+str(bootstrap)+os.pathsep+str(ROOT)]
                         client = [*prefix, sys.executable, '-u', '-c',
                                   "import sys,time; handle=open(sys.argv[1]); print('Synthetic CLI running'); time.sleep(60)", str(log)]
@@ -133,6 +134,32 @@ class RefreshSafetyTest(unittest.TestCase):
         respawns = [args for args in commands if args[0] == 'respawn-pane']
         self.assertEqual(len(respawns), 1)
         self.assertEqual(respawns[0][3], '%2')
+        self.assertFalse(any(args[0] in ('kill-server', 'kill-pane', 'send-keys') for args in commands))
+
+    def test_refresh_includes_verified_native_avatar_panes(self):
+        renderer = shlex.join([sys.executable, str(ROOT/'codex-pane.py'), '--instance', 'example', '--since', '0', '--cwd', '/tmp'])
+        avatar = shlex.join([sys.executable, str(ROOT/'native_avatar.py'), '--state', '/tmp/p.json'])
+        unrelated = shlex.join([sys.executable, 'user-task.py', str(ROOT/'native_avatar.py')])
+        self.assertIsNotNone(theme_refresh.avatar_command(avatar))
+        self.assertIsNone(theme_refresh.avatar_command(unrelated))
+        listing = ('%0\t100\tcodex\tcodex\n'
+                   '%2\t102\tpython3\t'+renderer+'\n'
+                   '%3\t103\tpython3\t'+avatar+'\n'
+                   '%4\t104\tpython3\t'+unrelated+'\n')
+        commands = []
+        def tmux(socket, *args):
+            commands.append(args)
+            output = listing if args[0] == 'list-panes' else '%0\t100' if args[0] == 'display-message' else ''
+            return subprocess.CompletedProcess([], 0, stdout=output)
+        ps_map = {'102': renderer, '103': avatar, '104': unrelated}
+        def fake_run(cmd, **kwargs):
+            return subprocess.CompletedProcess([], 0, stdout=ps_map.get(cmd[2], ''))
+        with patch.object(theme_refresh, 'socket_paths', return_value=iter([Path('/tmp/test.sock')])), \
+             patch.object(theme_refresh, 'tmux', side_effect=tmux), \
+             patch.object(theme_refresh.subprocess, 'run', side_effect=fake_run):
+            self.assertEqual(theme_refresh.refresh(), 2)
+        respawns = [args[3] for args in commands if args[0] == 'respawn-pane']
+        self.assertEqual(respawns, ['%2', '%3'])
         self.assertFalse(any(args[0] in ('kill-server', 'kill-pane', 'send-keys') for args in commands))
 
 

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -83,7 +84,10 @@ def discover_copilot(home, explicit=None, previous=None):
 
 def install(args, home=None):
     home = home or Path.home()
-    if os.name != 'posix': raise RuntimeError('Use macOS or WSL. Native PowerShell is not supported.')
+    copilot = getattr(args, 'copilot', False)
+    agy = getattr(args, 'agy', False)
+    if os.name != 'posix' and (args.codex or copilot):
+        raise RuntimeError('Codex and Copilot HUDs require macOS or WSL. Use --agy or --claude on native Windows.')
     if sys.version_info < (3, 11): raise RuntimeError('Python 3.11 or newer is required.')
     target = home/'.local/share/agent-theme'
     state = home/'.local/state/agent-theme'
@@ -91,7 +95,6 @@ def install(args, home=None):
     manifest.setdefault('version', 1)
     manifest.setdefault('components', [])
     real = None
-    copilot = getattr(args, 'copilot', False)
     real_copilot = None
     if copilot:
         if not shutil.which('tmux'): raise RuntimeError('tmux is required for the Copilot HUD.')
@@ -100,14 +103,20 @@ def install(args, home=None):
         if not shutil.which('tmux'): raise RuntimeError('tmux is required for the Codex HUD.')
         real = discover_codex(home, args.codex_bin, manifest.get('real_codex'))
     shell = args.shell
-    if shell == 'auto': shell = Path(os.environ.get('SHELL', '/bin/bash')).name
+    if os.name != 'posix':
+        shell = 'none'
+    elif shell == 'auto':
+        shell = Path(os.environ.get('SHELL', '/bin/bash')).name
     if shell not in ('bash', 'zsh', 'none'):
         raise RuntimeError('Choose --shell bash, --shell zsh, or --shell none.')
     settings = home/'.claude/settings.json'
     data = json.loads(settings.read_text()) if args.claude and settings.exists() else {}
     if not isinstance(data, dict): raise RuntimeError('Claude settings must contain a JSON object.')
+    agy_settings = home/'.gemini/antigravity-cli/settings.json'
+    agy_data = json.loads(agy_settings.read_text()) if agy and agy_settings.exists() else {}
+    if not isinstance(agy_data, dict): raise RuntimeError('Antigravity CLI settings must contain a JSON object.')
     summary = {'target': str(target), 'codex': args.codex, 'claude': args.claude,
-               'copilot': copilot, 'shell': shell, 'real_codex': real, 'real_copilot': real_copilot}
+               'copilot': copilot, 'agy': agy, 'shell': shell, 'real_codex': real, 'real_copilot': real_copilot}
     if args.dry_run:
         print(json.dumps(summary, indent=2))
         return summary
@@ -115,8 +124,9 @@ def install(args, home=None):
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     state.chmod(0o700)
     target.mkdir(parents=True, exist_ok=True)
-    for name in RUNTIME: shutil.copy2(SOURCE/name, target/name)
-    shutil.copytree(SOURCE/'assets', target/'assets', dirs_exist_ok=True)
+    if SOURCE.resolve() != target.resolve():
+        for name in RUNTIME: shutil.copy2(SOURCE/name, target/name)
+        shutil.copytree(SOURCE/'assets', target/'assets', dirs_exist_ok=True)
     manifest['target'] = str(target)
     (target/'bin').mkdir(exist_ok=True)
     switcher = target/'bin/agent-theme'
@@ -151,10 +161,22 @@ def install(args, home=None):
             manifest['claude_previous_statusline'] = data.get('statusLine')
             manifest['components'].append('claude')
         backup_file(settings, backup, 'claude-settings.json')
-        command = shlex.join([sys.executable, str(target/'statusline.py')])
+        command = (subprocess.list2cmdline([sys.executable, str(target/'statusline.py')])
+                   if os.name == 'nt' else shlex.join([sys.executable, str(target/'statusline.py')]))
         data['statusLine'] = {'type': 'command', 'command': command, 'refreshInterval': 1}
         private_json(settings, data)
         manifest['claude_installed_statusline'] = data['statusLine']
+    if agy:
+        if 'agy' not in manifest['components']:
+            manifest['agy_had_statusline'] = 'statusLine' in agy_data
+            manifest['agy_previous_statusline'] = agy_data.get('statusLine')
+            manifest['components'].append('agy')
+        backup_file(agy_settings, backup, 'agy-settings.json')
+        command = (subprocess.list2cmdline([sys.executable, str(target/'statusline.py')])
+                   if os.name == 'nt' else shlex.join([sys.executable, str(target/'statusline.py')]))
+        agy_data['statusLine'] = {'type': 'command', 'command': command, 'enabled': True}
+        private_json(agy_settings, agy_data)
+        manifest['agy_installed_statusline'] = agy_data['statusLine']
     manifest['last_backup'] = str(backup)
     private_json(state/'install.json', manifest)
     print('Theme installed:', target)
@@ -163,6 +185,7 @@ def install(args, home=None):
     print('Open a new shell, or run: . "$HOME/.local/share/agent-theme/shell.sh"')
     print('Switch characters and layouts with: agent-theme')
     if args.claude: print('Claude: start or resume normally; existing settings were merged.')
+    if agy: print('Antigravity CLI (agy): start or resume normally; existing settings were merged.')
     return summary
 
 
@@ -171,13 +194,14 @@ def main():
     parser.add_argument('--codex', action='store_true', help='Install the Codex HUD entry point')
     parser.add_argument('--claude', action='store_true', help='Set Claude Code statusLine')
     parser.add_argument('--copilot', action='store_true', help='Install the GitHub Copilot CLI tmux HUD')
+    parser.add_argument('--agy', action='store_true', help='Set Antigravity CLI (agy) statusLine')
     parser.add_argument('--codex-bin', help='Path to an existing Linux/macOS Codex executable')
     parser.add_argument('--copilot-bin', help='Path to an existing Linux/macOS Copilot CLI executable')
     parser.add_argument('--shell', choices=('auto', 'bash', 'zsh', 'none'), default='auto')
     parser.add_argument('--shell-file', help='Optional shell startup file override')
     parser.add_argument('--dry-run', action='store_true', help='Show planned changes without writing files')
     args = parser.parse_args()
-    if not (args.codex or args.claude or args.copilot): parser.error('Choose --codex, --claude and/or --copilot.')
+    if not (args.codex or args.claude or args.copilot or args.agy): parser.error('Choose --codex, --claude, --copilot and/or --agy.')
     try: install(args)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, str(error)+'\n')

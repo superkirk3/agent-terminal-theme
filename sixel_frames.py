@@ -1,11 +1,14 @@
 """Scale indexed frames to terminal cells and encode them without Pillow."""
 from functools import lru_cache
+from itertools import groupby
 from pathlib import Path
 import struct
 import zlib
 
+_SIXEL_CHARS = tuple(chr(i + 63) for i in range(64))
 
-@lru_cache(maxsize=96)
+
+@lru_cache(maxsize=160)
 def load_frame(path):
     raw = Path(path).with_suffix('.sxp').read_bytes()
     magic, width, height, count = struct.unpack_from('>4sHHH', raw)
@@ -20,19 +23,17 @@ def load_frame(path):
 
 
 def runs(values):
-    out, last, count = [], None, 0
-    for value in [*values, None]:
-        if value == last:
-            count += 1
-            continue
-        if last is not None:
-            char = chr(last+63)
-            out.append(f'!{count}{char}' if count>3 else char*count)
-        last, count = value, 1
+    chars = _SIXEL_CHARS
+    out = []
+    append = out.append
+    for value, group in groupby(values):
+        count = sum(1 for _ in group)
+        char = chars[value]
+        append(f'!{count}{char}' if count > 3 else char * count)
     return ''.join(out)
 
 
-@lru_cache(maxsize=160)
+@lru_cache(maxsize=256)
 def render_frame(path, width, height, matte=None):
     """Fit the complete source in a cell-sized canvas with consistent padding."""
     sw, sh, palette, source = load_frame(path)
@@ -49,29 +50,36 @@ def render_frame(path, width, height, matte=None):
     xs = [min(sw-1,(2*x+1)*sw//(2*dw)) for x in range(dw)]
     for y in range(dh):
         start = min(sh-1,(2*y+1)*sh//(2*dh))*sw
-        row = bytes(source[start+x] if source[start+x]!=255 else background for x in xs)
+        src_row = source[start:start+sw]
+        if background == 255:
+            row = bytes(src_row[x] for x in xs)
+        else:
+            row = bytes(background if src_row[x] == 255 else src_row[x] for x in xs)
         offset = (oy+y)*width+ox
         pixels[offset:offset+dw] = row
     out = [f'\x1bP0;1;0q"1;1;{width};{height}']
+    append = out.append
     for i,color in enumerate(palette):
-        out.append(f'#{i};2;'+';'.join(str(round(c*100/255)) for c in color))
+        append(f'#{i};2;{round(color[0]*100/255)};{round(color[1]*100/255)};{round(color[2]*100/255)}')
+    zeros = [0] * width
     for y in range(0,height,6):
         bands = {}
         for dy in range(min(6,height-y)):
-            offset = (y+dy)*width
-            for x in range(width):
-                color = pixels[offset+x]
+            bit = 1 << dy
+            row_slice = pixels[(y+dy)*width:(y+dy+1)*width]
+            for x, color in enumerate(row_slice):
                 if color == 255:
                     continue
                 band = bands.get(color)
                 if band is None:
-                    band = [0]*width
+                    band = zeros.copy()
                     bands[color] = band
-                band[x] |= 1<<dy
+                band[x] |= bit
         for index,(color,values) in enumerate(bands.items()):
-            while values and not values[-1]:
-                values.pop()
-            out.append(('$' if index else '')+f'#{color}'+runs(values))
+            end = width
+            while end and not values[end - 1]:
+                end -= 1
+            append(('$' if index else '')+f'#{color}'+runs(values[:end]))
         if y+6<height:
-            out.append('-')
+            append('-')
     return ''.join(out).encode()+b'\x1b\\'

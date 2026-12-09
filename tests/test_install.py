@@ -149,5 +149,27 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(settings.read_bytes(), original)
         self.assertTrue(self.binary.exists())
 
+    def test_agy_install_and_uninstall_preserve_unrelated_settings(self):
+        settings = self.home/'.gemini/antigravity-cli/settings.json'
+        settings.parent.mkdir(parents=True)
+        original = {
+            'colorScheme': 'tokyo night',
+            'model': 'Gemini 4 Neon (XHigh)',
+            'trustedWorkspaces': ['/tmp/demo'],
+        }
+        settings.write_text(json.dumps(original))
+        install.install(self.args(codex=False, claude=False, agy=True, shell='none'), self.home)
+        data = json.loads(settings.read_text())
+        self.assertEqual(data['colorScheme'], original['colorScheme'])
+        self.assertEqual(data['model'], original['model'])
+        self.assertEqual(data['trustedWorkspaces'], original['trustedWorkspaces'])
+        self.assertTrue(data['statusLine']['enabled'])
+        self.assertEqual(data['statusLine']['type'], 'command')
+        self.assertEqual(shlex.split(data['statusLine']['command'])[1],
+                         str(self.home/'.local/share/agent-theme/statusline.py'))
+        uninstall.uninstall(self.home, codex=False, claude=False, copilot=False, agy=True)
+        restored = json.loads(settings.read_text())
+        self.assertEqual(restored, original)
+
 
 if __name__ == '__main__': unittest.main()

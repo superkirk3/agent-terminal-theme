@@ -31,9 +31,10 @@ class TextModeTest(unittest.TestCase):
             return '\n'.join(['stable panel']*5)
         with patch.object(sys,'argv',args),patch.object(sys,'stdout',out), \
              patch.object(os,'get_terminal_size',return_value=os.terminal_size((100,5))), \
-             patch.object(panel.graphics,'terminal_kind',return_value='windowsterminal'), \
+             patch.object(panel,'graphics_visible',return_value=True), \
+             patch.object(panel.graphics,'attached_clients',return_value=(('1','0','Windows Terminal'),)), \
              patch.object(panel.graphics,'position',side_effect=AssertionError('graphics forbidden')), \
-             patch.object(panel,'render_frame',side_effect=AssertionError('encoder forbidden')), \
+             patch.object(panel.theme,'kitty_payload',side_effect=AssertionError('upload forbidden')), \
              patch.object(panel.graphics,'frame_at',side_effect=AssertionError('animation forbidden')), \
              patch.object(panel.theme,'render',side_effect=render), \
              patch.object(panel.counters,'current_state',return_value=state), \

@@ -13,7 +13,10 @@ import re
 import subprocess
 import tempfile
 import time
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python < 3.11 fallback
+    tomllib = None
 
 
 BASE = Path(__file__).resolve().parent
@@ -112,6 +115,8 @@ def choose_session(paths: list[Path], cwd: str, since: float, *, cli_only: bool 
 
 
 def config_model(home: Path) -> tuple[str, str]:
+    if tomllib is None:
+        return "Codex", ""
     try:
         config = tomllib.loads((home / "config.toml").read_text())
         return str(config.get("model", "Codex")), str(config.get("model_reasoning_effort", ""))

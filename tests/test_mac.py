@@ -1,4 +1,4 @@
-"""Keep image placements aligned with top status rows in Mac tmux layouts."""
+"""Kitty uploads must not move a tmux client cursor or place floating images."""
 import argparse
 import importlib.util
 import os
@@ -15,57 +15,49 @@ panel = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(panel)
 
 
-class MacOriginTest(unittest.TestCase):
-    def test_avatar_slot_is_stable_across_states_and_isolated_by_hud(self):
-        first = panel.avatar_id('session-a', 'goku/idle')
-        self.assertNotEqual(first, panel.avatar_id('session-b', 'goku/idle'))
-        self.assertEqual(first, panel.avatar_id('session-a', 'goku/think'))
-        self.assertEqual(first, panel.avatar_id('session-a', 'goku/idle'))
-        packet = panel.delete_avatar(first, 1)
-        self.assertIn(f'd=I,i={first},q=2'.encode(), packet)
-        self.assertNotIn(b'd=A', packet)
+class MacAvatarTest(unittest.TestCase):
+    def test_state_changes_and_renderer_restart_keep_one_virtual_image(self):
+        live, frames = set(), {}
 
-    def test_state_changes_and_killed_renderer_restart_keep_one_image(self):
-        live, frame_counts = {}, {}
         def consume(raw):
             for match in re.finditer(rb'\x1b_G([^;\x1b]*)(?:;[^\x1b]*)?\x1b\\', raw):
-                parts = dict(item.split(b'=', 1) for item in match[1].split(b',') if b'=' in item)
-                action, image = parts.get(b'a'), parts.get(b'i')
-                if action == b'd' and parts.get(b'd') in (b'i', b'I'):
-                    live.pop(image, None); frame_counts.pop(image, None)
-                elif action == b't': frame_counts[image] = 1
-                elif action == b'f': frame_counts[image] += 1
-                elif action == b'p': live[image] = True
-        first = panel.KittyAvatar('example-hud', 'rex')
-        consume(first.draw('goku/idle', 1, 1, 0))
-        consume(first.draw('luffy/tool', 1, 1, 0))
-        self.assertEqual(len(live), 1)
-        self.assertEqual(frame_counts[str(first.image_id).encode()], len(panel.theme.animation('luffy/tool')[0]))
-        # Simulate SIGKILL: no close() call before the replacement renderer.
-        replacement = panel.KittyAvatar('example-hud', 'rex')
-        consume(replacement.draw('naruto/think', 2, 1, 0))
-        self.assertEqual(len(live), 1)
-        self.assertEqual(frame_counts[str(first.image_id).encode()], len(panel.theme.animation('naruto/think')[0]))
-        consume(replacement.close())
-        self.assertEqual(live, {})
+                fields = dict(item.split(b'=', 1) for item in match[1].split(b',') if b'=' in item)
+                action, image = fields.get(b'a'), fields.get(b'i')
+                if action == b'd':
+                    self.assertEqual(fields[b'd'], b'I')
+                    live.discard(image)
+                    frames.pop(image, None)
+                elif action == b't':
+                    frames[image] = 1
+                elif action == b'f':
+                    frames[image] += 1
+                elif action == b'p':
+                    self.assertEqual(fields[b'U'], b'1')
+                    live.add(image)
+            self.assertNotIn(b'\x1b[', raw)
 
-    def test_hidden_window_stops_its_avatar_and_redraws_when_visible(self):
-        avatar = panel.KittyAvatar('visibility-example')
-        avatar.draw('goku/idle', 1, 1, 0)
-        self.assertIn(b'a=d,d=I', avatar.hide(0))
-        self.assertFalse(avatar.started)
-        self.assertEqual(avatar.hide(0), b'')
-        self.assertIn(b'a=p,C=1', avatar.draw('goku/think', 1, 1, 0))
-
-    def test_new_cli_in_same_outer_pane_reuses_slot_without_affecting_neighbors(self):
-        first = panel.KittyAvatar('old-instance', slot='outer:%1')
-        replacement = panel.KittyAvatar('new-instance', slot='outer:%1')
-        neighbor = panel.KittyAvatar('third-instance', slot='outer:%2')
+        first = panel.KittyAvatar('first-hud', 'outer:%1')
+        consume(first.draw('goku/idle', 0))
+        consume(first.draw('luffy/tool', 0))
+        self.assertEqual(len(live), 1)
+        self.assertEqual(frames[str(first.image_id).encode()], len(panel.theme.animation('luffy/tool')[0]))
+        replacement = panel.KittyAvatar('replacement-hud', 'outer:%1')
+        neighbor = panel.KittyAvatar('neighbor-hud', 'outer:%2')
         self.assertEqual(first.image_id, replacement.image_id)
         self.assertNotEqual(first.image_id, neighbor.image_id)
-        args = argparse.Namespace(outer_socket='/tmp/outer', outer_pane='%5', instance='example')
-        with patch.dict(os.environ, {'REX_BLOCK': 'example-block'}):
-            self.assertEqual(panel.graphics_slot(args), 'tmux:/tmp/outer:%5')
+        consume(replacement.draw('naruto/think', 0))
+        self.assertEqual(len(live), 1)
+        consume(replacement.hide(0))
+        self.assertEqual(live, set())
+        self.assertEqual(replacement.hide(0), b'')
+
+    def test_nested_tmux_wraps_each_graphics_packet_separately(self):
+        frames, gaps = panel.theme.animation('luffy/tool')
+        raw = panel.theme.kitty_payload(42, frames, gaps, 0)
+        packets = re.findall(rb'\x1b_G[^\x1b]*\x1b\\', raw)
+        self.assertGreater(len(packets), 1)
+        self.assertEqual(panel.theme.kitty_payload(42, frames, gaps, 2),
+                         b''.join(panel.graphics.wrap(packet, 2) for packet in packets))
 
     def test_nested_hud_requires_both_windows_visible_and_respects_zoom(self):
         args = argparse.Namespace(outer_socket='/tmp/outer', outer_pane='%5')
@@ -78,31 +70,167 @@ class MacOriginTest(unittest.TestCase):
         self.assertFalse(check('1|1|0|1', '1|0|1|1'))
         self.assertFalse(check('1|0|0|0', '1|0|1|1'))
 
-    def test_rex_migration_cleans_old_theme_ids_without_global_delete(self):
-        avatar = panel.KittyAvatar('example-hud', 'rex')
-        old_state = panel.zlib.crc32(b'codex:example-hud:goku/idle') | 0x80000000
-        legacy_placeholder = panel.theme.kitty_id(next(iter(panel.theme.ANIMATIONS)))
-        packet = avatar.draw('goku/idle', 1, 1, 1)
-        for image in (old_state, legacy_placeholder, avatar.image_id):
-            self.assertIn(f'd=I,i={image},q=2'.encode(), packet)
-        self.assertNotIn(b'd=A', packet)
-        self.assertNotIn(b'd=a,', packet)
+    def test_kitty_slot_rows_include_explicit_third_diacritic_and_default_placement(self):
+        image_id = 0x29533e
+        rows = panel.theme.kitty_slot_rows(image_id)
+        self.assertEqual(len(rows), 5)
+        expected_prefix = f'\x1b[38;2;41;83;62m\U0010eeee{chr(0x0305)}{chr(0x0305)}{chr(0x0305)}'
+        self.assertTrue(rows[0].startswith(expected_prefix))
+        frames, gaps = panel.theme.animation('luffy/idle')
+        raw = panel.theme.kitty_payload(image_id, frames, gaps, 0)
+        self.assertIn(f'a=p,U=1,i={image_id},c=10,r=5,q=2'.encode(), raw)
+        self.assertNotIn(b',p=1,', raw)
 
-    def test_direct_footer_includes_two_top_status_rows(self):
-        def tmux(*args, socket=None):
-            if args[0] == 'display-message': return '35 0'
-            return 'top' if args[-1] == 'status-position' else '2'
-        with patch.dict(os.environ, {'TMUX_PANE': '%5'}), \
-             patch.object(panel.graphics, 'tmux', side_effect=tmux):
-            self.assertEqual(panel.origin(argparse.Namespace(outer_socket='', outer_pane='')), (38, 1, 1))
+    def test_non_tmux_terminal_detection_and_empty_xtversion_fallback(self):
+        clean = {k: v for k, v in os.environ.items() if k not in (
+            'TMUX', 'TMUX_PANE', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION',
+            'LC_TERMINAL', 'LC_TERMINAL_VERSION', 'ITERM_SESSION_ID',
+            'REX_BLOCK', 'REX_SESSION', 'KITTY_WINDOW_ID', 'GHOSTTY_RESOURCES_DIR',
+            'WEZTERM_PANE', 'WT_SESSION', 'AGENT_THEME_TERMINAL', 'AGENT_THEME_TERM_VERSION')}
+        cases = [
+            ({'REX_BLOCK': 'b1', 'TERM': 'xterm-256color'}, 'rex', True),
+            ({'KITTY_WINDOW_ID': '1', 'TERM': 'xterm-kitty'}, 'kitty', True),
+            ({'TERM': 'xterm-ghostty'}, 'ghostty', True),
+            ({'LC_TERMINAL': 'iTerm2', 'LC_TERMINAL_VERSION': '3.7.9'}, 'iterm.app', True),
+            ({'LC_TERMINAL': 'iTerm2', 'LC_TERMINAL_VERSION': '3.5.0'}, 'iterm.app', False),
+        ]
+        for extra, expected_kind, expected_kitty in cases:
+            with patch.dict(os.environ, {**clean, **extra}, clear=True):
+                self.assertEqual(panel.graphics.terminal_kind(), expected_kind)
+                env = {'AGENT_THEME_TERMINAL': expected_kind,
+                       'AGENT_THEME_TERM_VERSION': panel.graphics.terminal_version()}
+                self.assertEqual(
+                    panel.graphics.client_supports_kitty('', env, allow_env_fallback=True),
+                    expected_kitty)
+                # Explicit unsupported client must never be overridden by env fallback.
+                self.assertFalse(
+                    panel.graphics.client_supports_kitty('Windows Terminal', env, allow_env_fallback=True))
 
-    def test_nested_footer_counts_each_top_bar_once(self):
-        def tmux(*args, socket=None):
-            if args[0] == 'display-message': return '3 4' if socket else '20 0'
-            return 'top' if args[-1] == 'status-position' else '2' if socket else 'off'
-        with patch.dict(os.environ, {'TMUX_PANE': '%1'}), \
-             patch.object(panel.graphics, 'tmux', side_effect=tmux):
-            self.assertEqual(panel.origin(argparse.Namespace(outer_socket='/tmp/outer', outer_pane='%5')), (26, 5, 2))
+    def test_terminal_path_never_returns_generic_dev_tty(self):
+        panel.theme._TTY_CACHE.clear()
+        with patch.object(os, 'ttyname', return_value='/dev/tty'), \
+             patch.object(panel.theme.subprocess, 'run') as run_mock, \
+             patch.object(Path, 'exists', lambda p: str(p) == '/dev/ttys042'):
+            run_mock.return_value = argparse.Namespace(
+                stdout=f'{os.getpid()} 9999 ??\n9999 1 ttys042\n')
+            resolved = panel.theme.terminal_path()
+        panel.theme._TTY_CACHE.clear()
+        self.assertEqual(resolved, '/dev/ttys042')
+        self.assertFalse(panel.theme._write_tty_bounded('/dev/tty', b'test'))
+
+    def test_codex_hud_enables_truecolor_rgb_outside_tmux(self):
+        hud_source = (ROOT / 'codex-hud.py').read_text(encoding='utf-8')
+        self.assertIn('terminal-features', hud_source)
+        self.assertIn('*:RGB', hud_source)
+        self.assertIn('*256col*:Tc', hud_source)
+        self.assertIn('allow-passthrough', hud_source)
+
+    def test_redesigned_layouts_fit_widths_and_five_rows(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            prefs = Path(folder) / 'preferences.json'
+            data = {
+                'session_id': 'layout-check',
+                'cwd': str(ROOT),
+                'model': {'display_name': 'Claude Opus 4.6'},
+                'effort_level': 'high',
+                'context_window': {'context_window_size': 200000, 'used_percentage': 54},
+                'rate_limits': {'five_hour': {'used_percentage': 32, 'resets_at': 1000 + 7200},
+                                'seven_day': {'used_percentage': 76, 'resets_at': 1000 + 200000}},
+                'permission_mode': 'default',
+                'service_tier': 'priority',
+                '_agent': 'codex',
+                '_activity_state': 'WORKING',
+                '_cast_state': 'think',
+                '_tokens_per_second': 38.4,
+                '_text_panel_only': True,
+                '_image_protocol': '',
+                '_theme_register': False,
+            }
+            for cols in (72, 100, 140):
+                for style in ('mecha', 'minimal', 'card', 'pill'):
+                    with patch.dict(os.environ, {
+                        'AGENT_THEME_PREFERENCES': str(prefs),
+                        'AGENT_THEME_CAST': 'gojo',
+                        'AGENT_THEME_STYLE': style,
+                        'COLUMNS': str(cols),
+                        'LINES': '30',
+                        'TERM': 'xterm-256color',
+                        'NO_COLOR': '',
+                    }):
+                        rendered = panel.theme.render(data, now=1000)
+                        lines = rendered.splitlines()
+                        self.assertEqual(len(lines), 5, f'{style}@{cols}')
+                        for line in lines:
+                            self.assertLessEqual(panel.theme.width(line), cols, f'{style}@{cols}')
+
+    def test_git_info_disk_cache_avoids_repeated_subprocesses(self):
+        panel.theme._GIT_CACHE.clear()
+        first = panel.theme.git_info(str(ROOT))
+        self.assertIsNotNone(first)
+        panel.theme._GIT_CACHE.clear()
+        with patch.object(panel.theme.subprocess, 'run', side_effect=AssertionError('git subprocess should be cached')):
+            second = panel.theme.git_info(str(ROOT))
+        self.assertEqual(second, first)
+
+    def test_mecha_cache_label_has_spacing_before_gauge(self):
+        payload = {
+            'session_id': 'claude:cache-spacing',
+            'cwd': str(ROOT),
+            'model': {'display_name': 'Claude Opus 4.6'},
+            'context_window': {'context_window_size': 1000000, 'used_percentage': 32},
+            'prompt_cache': {'hit_ratio': 0.94},
+            '_text_panel_only': True,
+            '_image_protocol': '',
+        }
+        with patch.dict(os.environ, {'AGENT_THEME_STYLE': 'mecha', 'AGENT_THEME_CAST': 'luffy',
+                                     'CLAUDE_STATUSLINE_STYLE': '', 'CLAUDE_STATUSLINE_CAST': '',
+                                     'COLUMNS': '140', 'LINES': '30', 'NO_COLOR': '', 'TERM': 'xterm-256color'}):
+            rendered = panel.theme.render(payload, now=1000)
+        plain = panel.theme.ESCAPE.sub('', rendered)
+        self.assertIn('CACHE ', plain)
+        self.assertNotIn('CACHE█', plain)
+
+    def test_attached_clients_prefers_active_kitty_client_over_idle_background_client(self):
+        raw = ('34640|1796006423||RGB,sixel|attached,UTF-8|1000\n'
+               '1050958|1796018583|rex 0.1.0-preview.25|RGB|attached,focused,UTF-8|4000')
+        with patch.object(panel.graphics, 'tmux',
+                          side_effect=lambda *args, socket=None: '$2' if args[0] == 'display-message' else raw):
+            clients = panel.graphics.attached_clients('%6', '/tmp/tmux-1000/default')
+        self.assertEqual(clients, (('1050958', '1796018583', 'rex 0.1.0-preview.25'),))
+
+    def test_rex_frame_cycling_uses_two_non_colliding_banks_and_static_frames(self):
+        self.assertTrue(panel.graphics.client_needs_frame_cycling('rex 0.1.0-preview.25'))
+        self.assertFalse(panel.graphics.client_needs_frame_cycling('kitty 0.35.0'))
+        self.assertFalse(panel.graphics.client_needs_frame_cycling('ghostty 1.1.0'))
+        avatar = panel.KittyAvatar('inst-rex', 'slot-rex')
+        first = avatar.draw('haikyu/talk', 1, cycle=True)
+        self.assertIn(b'a=t,f=100,i=', first)
+        self.assertIn(b'a=p,U=1,i=', first)
+        self.assertNotIn(b'a=f,', first)
+        self.assertNotIn(b'a=a,', first)
+        bank1_ids = list(avatar.active_ids)
+        self.assertEqual(len(bank1_ids), panel.theme.REX_MAX_FRAMES)
+        # Cycles across pre-uploaded IDs over time without re-uploading.
+        t0 = avatar.last_tick
+        id0 = avatar.current_id(t0, animate=True)
+        id1 = avatar.current_id(t0 + avatar.frame_interval + 0.01, animate=True)
+        self.assertEqual(id0, bank1_ids[0])
+        self.assertEqual(id1, bank1_ids[1])
+        # Switching keys uploads into the opposite bank and defers old bank deletes.
+        second = avatar.draw('haikyu/idle', 1, cycle=True)
+        bank2_ids = list(avatar.active_ids)
+        self.assertTrue(set(bank1_ids).isdisjoint(set(bank2_ids)))
+        self.assertNotIn(f'a=d,d=I,i={bank1_ids[0]}'.encode(), second)
+        deletes = avatar.flush_deletes(1)
+        for old_id in bank1_ids:
+            self.assertIn(f'a=d,d=I,i={old_id},q=2'.encode(), deletes)
+
+    def test_osc7501_status_wraps_for_tmux_passthrough(self):
+        seq = panel.osc7501_status('codex', 'working', 1)
+        self.assertEqual(seq, b'\x1bPtmux;\x1b\x1b]7501;state=working:app=codex\x1b\x1b\\\x1b\\')
+        clear = panel.osc7501_status('codex', 'clear', 1)
+        self.assertEqual(clear, b'\x1bPtmux;\x1b\x1b]7501;state=clear\x1b\x1b\\\x1b\\')
 
 
 if __name__ == '__main__':

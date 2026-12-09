@@ -8,7 +8,7 @@ import re
 from install import BEGIN, END, load_manifest, private_json
 
 
-def uninstall(home=None, codex=True, claude=True, copilot=True):
+def uninstall(home=None, codex=True, claude=True, copilot=True, agy=True):
     home = home or Path.home()
     state = home/'.local/state/agent-theme/install.json'
     manifest = load_manifest(home)
@@ -34,6 +34,16 @@ def uninstall(home=None, codex=True, claude=True, copilot=True):
             private_json(settings, data)
         else: print('Claude statusLine was changed after installation; preserved the newer value.')
         manifest['components'].remove('claude')
+    if agy and 'agy' in manifest.get('components', []):
+        agy_settings = home/'.gemini/antigravity-cli/settings.json'
+        agy_data = json.loads(agy_settings.read_text()) if agy_settings.exists() else {}
+        if agy_data.get('statusLine') == manifest.get('agy_installed_statusline'):
+            if manifest.get('agy_had_statusline'):
+                agy_data['statusLine'] = manifest.get('agy_previous_statusline')
+            else: agy_data.pop('statusLine', None)
+            private_json(agy_settings, agy_data)
+        else: print('Antigravity CLI statusLine was changed after installation; preserved the newer value.')
+        manifest['components'].remove('agy')
     if not manifest.get('components'):
         startup = Path(manifest['shell_file']) if manifest.get('shell_file') else None
         if startup and startup.exists():
@@ -53,9 +63,11 @@ def main():
     parser.add_argument('--codex', action='store_true')
     parser.add_argument('--claude', action='store_true')
     parser.add_argument('--copilot', action='store_true')
+    parser.add_argument('--agy', action='store_true')
     args = parser.parse_args()
-    all_agents = not (args.codex or args.claude or args.copilot)
-    uninstall(codex=args.codex or all_agents, claude=args.claude or all_agents, copilot=args.copilot or all_agents)
+    all_agents = not (args.codex or args.claude or args.copilot or args.agy)
+    uninstall(codex=args.codex or all_agents, claude=args.claude or all_agents,
+              copilot=args.copilot or all_agents, agy=args.agy or all_agents)
 
 
 if __name__ == '__main__': main()

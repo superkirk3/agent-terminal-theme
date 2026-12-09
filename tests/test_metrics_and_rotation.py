@@ -132,7 +132,7 @@ class VisualTest(unittest.TestCase):
             self.assertEqual(statusline.permission_label(policy), label)
 
     def test_every_ensemble_member_and_animation_is_reachable_while_idle(self):
-        for name in ('bleach', 'kimetsu'):
+        for name in ('bleach', 'kimetsu', 'nba', 'kuroko', 'slamdunk', 'haikyu'):
             spec = statusline.load_cast()[name]
             states = {statusline.visual_state(name, spec, 'idle', 'rotation-example', tick*30,
                       {'rotation': 'cycle', 'interval': '30'}) for tick in range(120)}
@@ -140,6 +140,26 @@ class VisualTest(unittest.TestCase):
             self.assertEqual({spec['states'][key]['who'] for key in states}, set(spec['members']))
             self.assertEqual(statusline.visual_state(name, spec, 'wait', 'x', 0, {'rotation': 'cycle'}),
                              statusline.cast_animation(name, 'wait'))
+
+    def test_new_casts_and_layouts_render_all_five_lines_cleanly(self):
+        self.assertNotEqual(statusline.load_cast()['bleach']['states']['power']['id'], 'PhrRkLx4bHxGsEQ7JV')
+        self.assertTrue({'scoreboard', 'cyber', 'glass', 'zen'}.issubset(set(config.STYLES)))
+        data = {'_agent': 'codex', 'session_id': 'layout-showcase', 'cwd': str(ROOT),
+                'model': {'display_name': 'Example'}, 'effort_level': 'high',
+                'context_window': {'context_window_size': 200000, 'used_percentage': 42},
+                'permission_mode': 'on-request', 'service_tier': 'priority',
+                '_activity_state': 'WORKING', '_cast_state': 'power',
+                '_text_panel_only': True, '_image_protocol': '', '_theme_register': False}
+        for cast, style in (('nba', 'scoreboard'), ('kuroko', 'cyber'),
+                            ('slamdunk', 'glass'), ('haikyu', 'zen')):
+            config.save_selection('codex', cast=cast, style=style, rotation='activity')
+            rendered = statusline.render(data, now=1000)
+            self.assertEqual(len(rendered.splitlines()), 5)
+            self.assertIn('✦ FAST', rendered)
+            self.assertIn('ON-REQUEST', rendered)
+            # Never duplicate identical state labels in the same header row.
+            first_line = statusline.ESCAPE.sub('', rendered.splitlines()[0])
+            self.assertEqual(first_line.count('WORKING'), 1)
 
     def test_cycle_changes_artwork_without_claiming_error_or_fast(self):
         config.save_selection('codex', cast='luffy', style='mecha', rotation='cycle', interval=10)
@@ -152,7 +172,7 @@ class VisualTest(unittest.TestCase):
             self.assertIn('IDLE', rendered)
             self.assertIn('CHILL', rendered)
             self.assertNotIn('ERROR', rendered)
-            self.assertIn('[FAST ?]', rendered)
+            self.assertNotIn('FAST', rendered)
         self.assertGreater(len(keys), 3)
         config.save_selection('codex', rotation='activity', session_id='rotation-example')
         for tick in range(3):
@@ -160,16 +180,103 @@ class VisualTest(unittest.TestCase):
             self.assertEqual(statusline.PORTRAIT[0], 'luffy/idle')
         self.assertEqual(config.effective_preferences('codex', include_visuals=True)['rotation'], 'cycle')
 
-    def test_fast_box_appears_in_every_layout(self):
+    def test_fast_badge_appears_only_when_enabled_across_every_layout(self):
         data = {'session_id': 'mode-example', '_text_panel_only': True, '_image_protocol': '',
                 '_theme_register': False, 'service_tier': 'priority', '_activity_state': 'IDLE'}
         for style in config.STYLES:
             config.save_selection('claude', cast='luffy', style=style)
             rendered = statusline.render(data, now=1000)
-            self.assertIn('[FAST ON]', rendered)
+            self.assertIn('✦ FAST', rendered)
+            self.assertNotIn('no repo', rendered)
             self.assertLessEqual(len(rendered.splitlines()), 5)
         data['service_tier'] = None
-        self.assertIn('[FAST OFF]', statusline.render(data, now=1000))
+        off_rendered = statusline.render(data, now=1000)
+        self.assertNotIn('FAST', off_rendered)
+
+    def test_agy_cli_payload_renders_telemetry_quota_cache_and_extras(self):
+        data = {
+            'product': 'antigravity',
+            'conversation_id': 'conv-agy-demo-01',
+            'cwd': str(ROOT),
+            'model': {'id': 'gemini-3.1-pro-high', 'display_name': 'Gemini 3.1 Pro (High)', 'effort': 'high'},
+            'context_window': {
+                'total_input_tokens': 2_400_000,
+                'total_output_tokens': 12_000,
+                'context_window_size': 1_000_000,
+                'used_percentage': 38,
+                'current_usage': {
+                    'input_tokens': 20_000,
+                    'output_tokens': 1_500,
+                    'cache_creation_input_tokens': 5_000,
+                    'cache_read_input_tokens': 75_000,
+                },
+            },
+            'quota': {
+                'gemini_pro': {'remaining_fraction': 0.72, 'reset_in_seconds': 7200, 'disabled': False},
+                'gemini_flash': {'remaining_fraction': 0.90, 'reset_in_seconds': 3600, 'disabled': False},
+            },
+            'agent_state': 'tool_use',
+            'cycle_mode': 'auto',
+            'sandbox': {'enabled': True},
+            'subagents': [{'name': 'research', 'role': 'Code', 'status': 'running'}],
+            'task_count': 2,
+            'artifact_count': 1,
+            'cost': {'total_usd': 0.48, 'estimated': True},
+            'terminal_width': 110,
+            '_text_panel_only': True,
+            '_image_protocol': '',
+            '_theme_register': False,
+        }
+        for style in config.STYLES:
+            config.save_selection('agy', cast='gojo', style=style, rotation='activity')
+            rendered = statusline.render(data, now=1000)
+            plain = statusline.ESCAPE.sub('', rendered)
+            lines = plain.splitlines()
+            self.assertEqual(len(lines), 5, f'{style} should render 5 lines')
+            self.assertIn('USING TOOL', plain)
+            self.assertIn('38%', plain)
+            self.assertIn('380k/1M', plain)
+            self.assertIn('PRO', plain)
+            self.assertIn('AUTO · SANDBOX', plain)
+            self.assertNotIn('(High) · 1M · high', plain)
+            for line in lines:
+                self.assertLessEqual(statusline.width(line), 110, f'{style} overflowed: {line}')
+        # tool_confirmation_pending escalates state to WAITING.
+        pending = dict(data, tool_confirmation_pending=True)
+        config.save_selection('agy', cast='gojo', style='minimal', rotation='activity')
+        self.assertIn('WAITING', statusline.render(pending, now=1000))
+        # Without quota buckets, agy falls back to current_usage prompt cache + cost.total_usd.
+        no_quota = dict(data, quota={})
+        plain_nq = statusline.ESCAPE.sub('', statusline.render(no_quota, now=1000))
+        self.assertIn('CACHE', plain_nq)
+        self.assertIn('75%', plain_nq)
+        self.assertIn('$0.48', plain_nq)
+
+    def test_rex_kitty_uses_24bit_rgb_slot_and_static_upload(self):
+        uploads = []
+        with patch.dict(os.environ, {'TERM_PROGRAM': 'Rex', 'TERM': 'xterm-256color', 'TMUX': ''}), \
+             patch.object(statusline, 'terminal_path', return_value='/dev/pts/42'), \
+             patch.object(statusline, 'image_protocol', return_value='kitty'), \
+             patch.object(statusline, 'kitty_ready', return_value=True):
+            config.save_selection('agy', cast='gojo', style='minimal', rotation='activity')
+            data = {'product': 'antigravity', 'conversation_id': 'rex-kitty-test', 'cwd': str(ROOT),
+                    'model': {'display_name': 'Gemini 4'}, 'agent_state': 'idle', '_theme_register': False}
+            rendered = statusline.render(data, now=1000)
+            self.assertIn('\U0010eeee', rendered)
+            self.assertIn('\x1b[38;2;', rendered)
+            self.assertNotIn('\x1b[38;5;', rendered)
+        with patch.dict(os.environ, {'TERM_PROGRAM': 'Rex', 'TMUX': '', 'TMUX_PANE': ''}), \
+             patch.object(statusline, 'terminal_path', return_value='/dev/pts/42'), \
+             patch.object(statusline, '_write_tty_bounded',
+                          side_effect=lambda t, p, timeout=0.4: uploads.append((t, p)) or True):
+            self.assertTrue(statusline.kitty_ready('gojo/idle', f'rex-upload-test-{os.getpid()}'))
+            self.assertEqual(len(uploads), 1)
+            tty, payload = uploads[0]
+            self.assertEqual(tty, '/dev/pts/42')
+            self.assertIn(b'a=t,f=100', payload)
+            self.assertIn(b'a=p,U=1', payload)
+            self.assertNotIn(b'a=f', payload)
+            self.assertNotIn(b'a=a', payload)
 
 
 if __name__ == '__main__': unittest.main()

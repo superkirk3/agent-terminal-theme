@@ -29,13 +29,13 @@ def socket_paths():
         except OSError: pass
 
 
-def renderer_command(command):
+def _script_command(command, script_name):
     try:
         tokens = shlex.split(command)
         # tmux formats quote a shell-command argument as one complete word.
         if len(tokens) == 1: tokens = shlex.split(tokens[0])
     except ValueError: return None
-    allowed = {ROOT/'codex-pane.py', Path.home()/'.local/share/agent-theme/codex-pane.py'}
+    allowed = {ROOT/script_name, Path.home()/'.local/share/agent-theme'/script_name}
     index = 0
     if tokens and Path(tokens[0]).name == 'env':
         index = 1
@@ -54,6 +54,14 @@ def renderer_command(command):
     return tokens if index < len(tokens) and Path(tokens[index]) in allowed else None
 
 
+def renderer_command(command):
+    return _script_command(command, 'codex-pane.py')
+
+
+def avatar_command(command):
+    return _script_command(command, 'native_avatar.py')
+
+
 def refresh():
     count = 0
     for socket in socket_paths():
@@ -65,8 +73,17 @@ def refresh():
                 parts = line.split('\t', 3)
                 if len(parts) != 4: continue
                 pane, pid, current, command = parts
+                if not pid.isdigit() or not PYTHON.fullmatch(current): continue
+                avatar_tokens = avatar_command(command)
+                if avatar_tokens:
+                    running = subprocess.run(['ps', '-p', pid, '-o', 'command='], capture_output=True,
+                                             text=True, timeout=1)
+                    if not avatar_command(running.stdout.strip()): continue
+                    result = tmux(socket, 'respawn-pane', '-k', '-t', pane, shlex.join(avatar_tokens))
+                    if not result.returncode: count += 1
+                    continue
                 tokens = renderer_command(command)
-                if not tokens or not pid.isdigit() or not PYTHON.fullmatch(current): continue
+                if not tokens: continue
                 running = subprocess.run(['ps', '-p', pid, '-o', 'command='], capture_output=True,
                                          text=True, timeout=1)
                 if not renderer_command(running.stdout.strip()): continue

@@ -1,15 +1,20 @@
 """Shared, local-only theme preferences; reread on each status refresh."""
 import json
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import os
 from pathlib import Path
 import re
 import tempfile
 
-STYLES = ('mecha', 'minimal', 'card', 'pill')
-AGENTS = ('codex', 'claude', 'copilot')
+STYLES = ('mecha', 'minimal', 'card', 'pill', 'scoreboard', 'cyber', 'glass', 'zen')
+AGENTS = ('codex', 'claude', 'copilot', 'agy')
 FIELDS = ('cast', 'style', 'rotation', 'interval')
 ROOT = Path(__file__).resolve().parent
+_CATALOG_CACHE = None
+_PREFS_CACHE = {}
 
 
 def session_key(agent, value):
@@ -24,9 +29,12 @@ def session_key(agent, value):
 
 
 def catalog():
-    data = json.loads((ROOT/'cast.json').read_text(encoding='utf-8'))
-    return {name: spec for name, spec in data.items()
-            if (ROOT/'assets/cast'/name).is_dir()}
+    global _CATALOG_CACHE
+    if _CATALOG_CACHE is None:
+        data = json.loads((ROOT/'cast.json').read_text(encoding='utf-8'))
+        _CATALOG_CACHE = {name: spec for name, spec in data.items()
+                          if (ROOT/'assets/cast'/name).is_dir()}
+    return _CATALOG_CACHE
 
 
 def preferences_path():
@@ -37,6 +45,12 @@ def preferences_path():
 def load_preferences(path=None, strict=False):
     path = path if path is not None else preferences_path()
     try:
+        st = path.stat()
+        sig = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        if not strict:
+            cached = _PREFS_CACHE.get(str(path))
+            if cached and cached[0] == sig:
+                return cached[1]
         data = json.loads(path.read_text(encoding='utf-8'))
         if not isinstance(data, dict) or data.get('version', 1) != 1:
             raise ValueError('Unsupported preferences format')
@@ -62,10 +76,13 @@ def load_preferences(path=None, strict=False):
                 if any(not isinstance(profile.get(key, ''), str) for key in FIELDS):
                     raise ValueError('Invalid session choice')
                 cleaned['sessions'][agent][identity] = {key: profile[key] for key in FIELDS if key in profile}
+        _PREFS_CACHE[str(path)] = (sig, cleaned)
         return cleaned
     except FileNotFoundError:
+        _PREFS_CACHE.pop(str(path), None)
         return {'version': 1}
     except (OSError, ValueError):
+        _PREFS_CACHE.pop(str(path), None)
         if strict:
             raise ValueError('Cannot read theme preferences. Fix or move the preferences file before changing it.') from None
         # A broken preferences file must not break a running CLI's status line.
@@ -82,13 +99,13 @@ def effective_preferences(agent, environment=None, preferences=None, session_id=
     if session_id:
         for identity in (*session_aliases, session_id):
             overrides.update(sessions.get(session_key(agent, identity), {}))
-    prefix = {'codex': 'AGENT_THEME_', 'claude': 'CLAUDE_STATUSLINE_', 'copilot': 'COPILOT_STATUSLINE_'}[agent]
+    prefix = {'codex': 'AGENT_THEME_', 'claude': 'CLAUDE_STATUSLINE_', 'copilot': 'COPILOT_STATUSLINE_', 'agy': 'AGY_STATUSLINE_'}[agent]
     defaults = {'cast': 'random', 'style': 'random', 'rotation': 'cycle', 'interval': '30'}
     return {field: str(overrides.get(field) or environment.get(prefix+field.upper()) or profile.get(field) or defaults[field]).lower()
             for field in FIELDS if include_visuals or field in ('cast', 'style')}
 
 
-def save_selection(agent='all', cast=None, style=None, reset=False, path=None, session_id=None, session_aliases=(), rotation=None, interval=None):
+def save_selection(agent='all', cast=None, style=None, reset=False, path=None, session_id=None, session_aliases=(), rotation=None, interval=None, clear_sessions=False):
     if agent not in (*AGENTS, 'all'): raise ValueError('Unknown agent')
     if cast is not None and cast not in (*catalog(), 'random'): raise ValueError('Unknown character')
     if style is not None and style not in (*STYLES, 'random'): raise ValueError('Unknown layout')
@@ -107,7 +124,8 @@ def save_selection(agent='all', cast=None, style=None, reset=False, path=None, s
     # Independent terminal commands must not erase each other's session changes.
     descriptor = os.open(str(path)+'.lock', os.O_CREAT | os.O_RDWR, 0o600)
     with os.fdopen(descriptor, 'a+') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        if fcntl is not None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
         data = load_preferences(path, strict=True)
         if session_id:
             profiles = data.setdefault('sessions', {}).setdefault(agent, {})
@@ -123,6 +141,8 @@ def save_selection(agent='all', cast=None, style=None, reset=False, path=None, s
                 else:
                     profile = data.setdefault(target, {})
                     profile.update(changes)
+                if clear_sessions:
+                    data.setdefault('sessions', {}).pop(target, None)
         write_private_json(path, data)
     return data
 
