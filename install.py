@@ -12,7 +12,8 @@ import sys
 import tempfile
 
 SOURCE = Path(__file__).resolve().parent
-RUNTIME = ('theme_config.py', 'theme_sessions.py', 'theme_refresh.py', 'theme.py', 'windows_paste.py', 'windows-paste.zsh', 'statusline.py', 'codex-launch.py', 'codex-hud.py', 'codex-pane.py',
+REFRESH_SECONDS = 5  # the CLI also refreshes by itself on every message and tool call
+RUNTIME = ('lazy_modules.py', 'theme_config.py', 'theme_sessions.py', 'theme_refresh.py', 'theme.py', 'windows_paste.py', 'windows-paste.zsh', 'statusline.py', 'statusline_core.py', 'codex-launch.py', 'codex-hud.py', 'codex-pane.py',
            'copilot-launch.py', 'copilot_attach.py', 'copilot_hud_status.py',
            'codex_hud_status.py', 'portable_images.py', 'sixel_frames.py',
            'native_avatar.py', 'native_hud.py', 'shell.sh', 'cast.json',
@@ -163,7 +164,8 @@ def install(args, home=None):
         backup_file(settings, backup, 'claude-settings.json')
         command = (subprocess.list2cmdline([sys.executable, str(target/'statusline.py')])
                    if os.name == 'nt' else shlex.join([sys.executable, str(target/'statusline.py')]))
-        data['statusLine'] = {'type': 'command', 'command': command, 'refreshInterval': 1}
+        data['statusLine'] = {'type': 'command', 'command': command,
+                              'refreshInterval': max(1, getattr(args, 'refresh_interval', None) or REFRESH_SECONDS)}
         private_json(settings, data)
         manifest['claude_installed_statusline'] = data['statusLine']
     if agy:
@@ -195,6 +197,8 @@ def main():
     parser.add_argument('--claude', action='store_true', help='Set Claude Code statusLine')
     parser.add_argument('--copilot', action='store_true', help='Install the GitHub Copilot CLI tmux HUD')
     parser.add_argument('--agy', action='store_true', help='Set Antigravity CLI (agy) statusLine')
+    parser.add_argument('--refresh-interval', type=int, metavar='SECONDS',
+                        help=f'Claude status line refresh period (default {REFRESH_SECONDS}; lower uses more CPU)')
     parser.add_argument('--codex-bin', help='Path to an existing Linux/macOS Codex executable')
     parser.add_argument('--copilot-bin', help='Path to an existing Linux/macOS Copilot CLI executable')
     parser.add_argument('--shell', choices=('auto', 'bash', 'zsh', 'none'), default='auto')

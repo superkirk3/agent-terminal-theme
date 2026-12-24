@@ -12,7 +12,16 @@ import codex_hud_status as counters
 import copilot_hud_status
 import portable_images as graphics
 import statusline as theme
+import theme_config
 import theme_sessions
+
+# Polling periods in seconds. Text only changes about once per second, so it is
+# rendered on that schedule while animation frames just swap placeholder cells.
+STATE_BUSY, STATE_IDLE, STATE_HIDDEN = 1.0, 2.0, 5.0
+VISIBILITY_SHOWN, VISIBILITY_HIDDEN = 2.0, 1.0
+MAX_SLEEP = .5
+ANIMATE_AFTER_ACTIVITY = 120
+
 
 def avatar_id(slot):
     """One 24-bit image bank base (16 aligned slots) per physical footer."""
@@ -166,16 +175,16 @@ def _restore_tty(state):
         pass
 
 
+def visible_clients(args):
+    """(visible, clients). Passthrough escapes bypass tmux's hidden-window safeguards."""
+    visible, clients = graphics.pane_clients(os.environ.get('TMUX_PANE', ''))
+    if visible and args.outer_socket:
+        visible, clients = graphics.pane_clients(args.outer_pane, args.outer_socket)
+    return visible, clients
+
+
 def graphics_visible(args):
-    """Passthrough escapes bypass tmux's hidden-window rendering safeguards."""
-    def visible(pane, socket=None):
-        value = graphics.tmux('display-message', '-p', '-t', pane,
-            '#{window_active}|#{window_zoomed_flag}|#{pane_active}|#{session_attached}', socket=socket)
-        parts = value.split('|')
-        return (len(parts) == 4 and parts[0] == '1' and parts[3].isdigit() and int(parts[3]) > 0
-                and (parts[1] != '1' or parts[2] == '1'))
-    if not visible(os.environ.get('TMUX_PANE', '')): return False
-    return not args.outer_socket or visible(args.outer_pane, args.outer_socket)
+    return visible_clients(args)[0]
 
 
 def graphics_slot(args):
@@ -185,6 +194,15 @@ def graphics_slot(args):
     if os.environ.get('REX_BLOCK'): return 'rex:'+os.environ['REX_BLOCK']
     tty = os.environ.get('AGENT_THEME_TTY') or graphics.tmux('display-message', '-p', '#{client_tty}')
     return 'tty:'+tty if tty else args.instance
+
+
+def preferences_signature():
+    """Changes whenever agent-theme saves a selection, so it applies at once."""
+    try:
+        info = os.stat(theme_config.preferences_path())
+        return info.st_mtime_ns, info.st_size
+    except OSError:
+        return None
 
 
 def _write_paced(data, chunk_size=16384):
@@ -228,7 +246,10 @@ def main():
     previous_osc_status = None
     state = None
     owned = ''
+    bound = None
     next_state = next_owner = next_visibility = 0
+    render_needed = True
+    rendered_size = saved_preferences = None
     last_active_at = time.time()
     clients = ()
     visible = True if native else False
@@ -243,6 +264,21 @@ def main():
             if args.watch_socket and not Path(args.watch_socket).exists():
                 break
             now = time.time()
+            # Visibility first: a pane that just became visible refreshes at once.
+            if now >= next_visibility:
+                was_visible = visible
+                if avatar is not None:
+                    visible, clients = visible_clients(args)
+                    next_visibility = now + (VISIBILITY_SHOWN if visible and clients else VISIBILITY_HIDDEN)
+                elif os.environ.get('TMUX_PANE'):
+                    # Throttle background WSL tmux windows without dropping heartbeats.
+                    visible, _ = graphics.pane_visibility_and_session(os.environ['TMUX_PANE'])
+                    next_visibility = now + 2.0
+                else:
+                    next_visibility = now + 60.0
+                if visible != was_visible:
+                    render_needed = True
+                    if visible: next_state = 0
             try:
                 size = os.get_terminal_size()
                 if size.lines != 5 and os.environ.get('TMUX_PANE'):
@@ -254,31 +290,22 @@ def main():
             if now >= next_state:
                 if args.owner_pid and now >= next_owner:
                     owned = owner_session(args.owner_pid, home)
-                    next_owner = now + (10.0 if owned else 1.5)
+                    next_owner = now + (10.0 if owned else 3.0)
                 if args.owner_pid:
                     # Explicit resume/session IDs remain authoritative when a
                     # CLI delegates its file writer outside this process tree.
-                    bound = owned or args.session_id
-                    args.log = adapter.session_by_id(home, bound) if bound else None
+                    wanted = owned or args.session_id
+                    # Finding a rollout walks the sessions tree, so keep the match.
+                    if wanted != bound or not args.log or not Path(args.log).exists():
+                        args.log = adapter.session_by_id(home, wanted) if wanted else None
+                        bound = wanted
                     state = adapter.session_counters(args.log, now, counters.config_model(home) if not copilot else None)
                 elif copilot: state = adapter.session_counters(args.log, now)
                 else: state = counters.current_state(args, now, home)
                 session_identity = owned or args.session_id or args.instance
-                next_state = now + (2.5 if (native and not visible) else .9)
-            if now >= next_visibility:
-                if avatar is not None:
-                    visible = graphics_visible(args)
-                    clients = graphics.attached_clients(
-                        args.outer_pane or os.environ.get('TMUX_PANE', ''),
-                        args.outer_socket or None) if visible else ()
-                    next_visibility = now + (.2 if (not visible or not clients) else 1.0)
-                elif native and os.environ.get('TMUX_PANE'):
-                    # Throttle background WSL tmux windows without dropping heartbeats.
-                    pane_vis, _ = graphics.pane_visibility_and_session(os.environ['TMUX_PANE'])
-                    visible = pane_vis
-                    next_visibility = now + 2.0
-                else:
-                    next_visibility = now + 60.0
+                next_state = now + (STATE_HIDDEN if not visible else
+                                    STATE_BUSY if state.get('busy') else STATE_IDLE)
+                render_needed = True
             show_avatar = not native and size.columns >= 24
             allow_env_fallback = not args.outer_socket
             use_kitty = show_avatar and clients and all(
@@ -288,17 +315,20 @@ def main():
                 graphics.client_needs_frame_cycling(client[2], os.environ, allow_env_fallback=allow_env_fallback)
                 for client in clients))
             text_column = 13 if show_avatar else 1
-            os.environ['COLUMNS'] = str(max(60, size.columns + (12 if native else 0)))
-            data = snapshot(state, args.cwd, session_identity, now, args.agent)
-            data['_theme_session_aliases'] = [args.instance]
-            data['_theme_observer'] = args.instance
-            try:
-                text = theme.render(data, now)
-                rows = text.splitlines()[:5]
-                key, png = theme.PORTRAIT if len(theme.PORTRAIT) >= 2 else ('', None)
-            except Exception:
-                time.sleep(.5)
-                continue
+            preferences = preferences_signature()
+            if render_needed or size != rendered_size or preferences != saved_preferences:
+                os.environ['COLUMNS'] = str(max(60, size.columns + (12 if native else 0)))
+                data = snapshot(state, args.cwd, session_identity, now, args.agent)
+                data['_theme_session_aliases'] = [args.instance]
+                data['_theme_observer'] = args.instance
+                try:
+                    text = theme.render(data, now)
+                    rows = text.splitlines()[:5]
+                    key, png = theme.PORTRAIT if len(theme.PORTRAIT) >= 2 else ('', None)
+                except Exception:
+                    time.sleep(.5)
+                    continue
+                render_needed, rendered_size, saved_preferences = False, size, preferences
             out = b''
             image = None
             portrait = []
@@ -316,7 +346,7 @@ def main():
                 if image != previous_image:
                     out += avatar.draw(key, layers, cycle=use_cycle)
                     last_active_at = now
-                animate = bool(state.get('busy') or (now - last_active_at < 120))
+                animate = bool(state.get('busy') or now - last_active_at < ANIMATE_AFTER_ACTIVITY)
                 portrait = theme.kitty_slot_rows(avatar.current_id(time.monotonic(), animate=animate))
             elif show_avatar and png:
                 # A shared window containing an unsupported client gets a
@@ -361,14 +391,15 @@ def main():
                     previous_osc_status = osc_state
             if out:
                 _write_paced(out+b'\x1b[?25l')
-            if native:
-                delay = 2.5 if not visible else 1.0
-            elif avatar is not None and not visible:
-                delay = .25
-            elif avatar is not None and use_kitty and avatar.cycling and len(avatar.active_ids) > 1 and (state.get('busy') or now - last_active_at < 120):
-                delay = min(.25, avatar.frame_interval)
+            if not visible:
+                delay = 1.0
+            elif native:
+                delay = MAX_SLEEP
+            elif use_kitty and avatar.cycling and len(avatar.active_ids) > 1 and (
+                    state.get('busy') or now - last_active_at < ANIMATE_AFTER_ACTIVITY):
+                delay = min(MAX_SLEEP, max(.02, avatar.last_tick + avatar.frame_interval - time.monotonic()))
             else:
-                delay = .5
+                delay = MAX_SLEEP
             time.sleep(delay)
     except (KeyboardInterrupt, BrokenPipeError):
         pass

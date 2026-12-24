@@ -109,6 +109,7 @@ class MacAvatarTest(unittest.TestCase):
     def test_terminal_path_never_returns_generic_dev_tty(self):
         panel.theme._TTY_CACHE.clear()
         with patch.object(os, 'ttyname', return_value='/dev/tty'), \
+             patch.object(panel.theme, '_linux_ancestor_tty', return_value=None), \
              patch.object(panel.theme.subprocess, 'run') as run_mock, \
              patch.object(Path, 'exists', lambda p: str(p) == '/dev/ttys042'):
             run_mock.return_value = argparse.Namespace(

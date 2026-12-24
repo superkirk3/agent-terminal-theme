@@ -4,10 +4,13 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 import time
 import unicodedata
+
+from lazy_modules import LazyModule
+
+subprocess = LazyModule('subprocess')
 
 
 def tmux(*args, socket=None):
@@ -105,6 +108,26 @@ def client_needs_frame_cycling(client_termtype, env=None, allow_env_fallback=Fal
     return (source.get('AGENT_THEME_TERMINAL') or '').lower() == 'rex'
 
 
+CLIENT_FORMAT = ('#{client_pid}|#{client_created}|#{client_termtype}|'
+                 '#{client_termfeatures}|#{client_flags}|#{client_activity}')
+
+
+def pane_clients(pane, socket=None):
+    """(visible, active clients) of a pane from a single tmux process."""
+    if not pane:
+        return False, ()
+    head, _, listing = tmux('display-message', '-p', '-t', pane,
+                            '#{window_active}|#{window_zoomed_flag}|#{pane_active}|#{session_attached}',
+                            ';', 'list-clients', '-t', pane, '-F', CLIENT_FORMAT,
+                            socket=socket).partition('\n')
+    parts = head.split('|')
+    visible = (len(parts) == 4 and parts[0] == '1' and parts[3].isdigit() and int(parts[3]) > 0
+               and (parts[1] != '1' or parts[2] == '1'))
+    if not visible:
+        return False, ()
+    return True, tuple((c[0], c[1], c[2]) for c in select_active_clients(parse_clients(listing)))
+
+
 def pane_visibility_and_session(pane, socket=None):
     value = tmux('display-message', '-p', '-t', pane,
                  '#{window_active}|#{window_zoomed_flag}|#{pane_active}|#{session_attached}|#{session_id}',
@@ -162,9 +185,7 @@ def attached_clients(pane='', socket=None, session=''):
         session = tmux('display-message', '-p', '-t', pane, '#{session_id}', socket=socket)
         if not session:
             return ()
-    args = ['list-clients', *(['-t', session] if session else []), '-F',
-            '#{client_pid}|#{client_created}|#{client_termtype}|'
-            '#{client_termfeatures}|#{client_flags}|#{client_activity}']
+    args = ['list-clients', *(['-t', session] if session else []), '-F', CLIENT_FORMAT]
     active = select_active_clients(parse_clients(tmux(*args, socket=socket)))
     return tuple((c[0], c[1], c[2]) for c in active)
 

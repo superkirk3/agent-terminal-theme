@@ -114,12 +114,23 @@ def choose_session(paths: list[Path], cwd: str, since: float, *, cli_only: bool 
     return None
 
 
+_CONFIG_MODEL_CACHE: dict[Path, tuple[tuple[int, int], tuple[str, str]]] = {}
+
+
 def config_model(home: Path) -> tuple[str, str]:
     if tomllib is None:
         return "Codex", ""
+    path = home / "config.toml"
     try:
-        config = tomllib.loads((home / "config.toml").read_text())
-        return str(config.get("model", "Codex")), str(config.get("model_reasoning_effort", ""))
+        info = path.stat()
+        signature = info.st_mtime_ns, info.st_size
+        cached = _CONFIG_MODEL_CACHE.get(path)
+        if cached and cached[0] == signature:
+            return cached[1]
+        config = tomllib.loads(path.read_text())
+        result = str(config.get("model", "Codex")), str(config.get("model_reasoning_effort", ""))
+        _CONFIG_MODEL_CACHE[path] = signature, result
+        return result
     except (OSError, tomllib.TOMLDecodeError):
         return "Codex", ""
 

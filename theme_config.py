@@ -7,7 +7,10 @@ except ImportError:
 import os
 from pathlib import Path
 import re
-import tempfile
+
+from lazy_modules import LazyModule
+
+tempfile = LazyModule('tempfile')
 
 STYLES = ('mecha', 'minimal', 'card', 'pill', 'scoreboard', 'cyber', 'glass', 'zen')
 AGENTS = ('codex', 'claude', 'copilot', 'agy')

@@ -18,6 +18,7 @@ STYLE = b'\x1b[0m\x1b[48;2;40;44;52m\x1b[38;2;230;234;242m'
 FRAME_INTERVAL = 1/3
 INPUT_QUIET_SECONDS = 2
 IDLE_PAUSE_SECONDS = 120
+CLIENT_POLL_SECONDS = 5
 
 
 def canvas(columns, rows, cw, ch, bottom_padding=1):
@@ -205,7 +206,7 @@ def paint(key_provider, seconds=0, stats='', bottom_padding=1, watch_socket='', 
     previous_raw = None
     previous_mode = None
     metrics = (16, 32)
-    next_status = next_stats = 0
+    next_status = next_stats = next_clients = 0
     visible = True
     mode = 'sixel'
     clients = ()
@@ -238,9 +239,11 @@ def paint(key_provider, seconds=0, stats='', bottom_padding=1, watch_socket='', 
             now = time.monotonic()
             pane = os.environ.get('TMUX_PANE', '')
             if now >= next_status:
+                was_visible = visible
                 visible, metrics, activity = pane_status(pane, metrics)
-                if visible:
+                if visible and (now >= next_clients or not was_visible):
                     mode, clients = client_state(pane)
+                    next_clients = now + CLIENT_POLL_SECONDS
                 next_status = now+1
             now_wall = time.time()
             if not visible:

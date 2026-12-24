@@ -24,6 +24,13 @@ spec.loader.exec_module(panel)
 
 
 class NativeTest(unittest.TestCase):
+    def setUp(self):
+        # A real tmux process would wait through the patched time.sleep and
+        # advance the fake clock by however long the machine took to answer.
+        tmux = patch.object(native_avatar.graphics, 'tmux', return_value='')
+        tmux.start()
+        self.addCleanup(tmux.stop)
+
     def run_avatar(self, status, duration=4, payload=lambda path, *a, **kw: str(path).encode()):
         clock = SimpleNamespace(now=100.)
         class Output:
@@ -39,6 +46,8 @@ class NativeTest(unittest.TestCase):
         with patch.dict(os.environ, {'TMUX': 'test', 'TMUX_PANE': '%1'}), \
              patch.object(sys, 'stdout', out), \
              patch.object(native_avatar, 'pane_status', side_effect=lambda *a: status(clock.now)), \
+             patch.object(native_avatar, 'client_state', return_value=('sixel', ())), \
+             patch.object(native_avatar, '_sixel_static_only', return_value=False), \
              patch.object(native_avatar.time, 'monotonic', side_effect=lambda: clock.now), \
              patch.object(native_avatar.time, 'time', side_effect=lambda: clock.now), \
              patch.object(native_avatar.time, 'sleep', side_effect=sleep), \

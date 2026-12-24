@@ -1,14 +1,21 @@
 """Private renderer heartbeats and unambiguous local session lookup."""
-import hashlib
 import json
 import os
 from pathlib import Path
-import subprocess
 import time
 
+try:
+    from _sha2 import sha256  # skips loading OpenSSL on every status refresh
+except ImportError:
+    from hashlib import sha256
+
+from lazy_modules import LazyModule
 import theme_config as config
 
+subprocess = LazyModule('subprocess')
+
 RECENT_SECONDS = 120
+HEARTBEAT_SECONDS = 30
 
 
 def registry_directory():
@@ -22,12 +29,12 @@ def register(agent, identity, cwd, choices, aliases=(), observer=None, now=None)
     try:
         identity = config.session_key(agent, identity)
         aliases = sorted({config.session_key(agent, value) for value in aliases}-{identity})
-        digest = hashlib.sha256((agent+':'+(observer or identity)).encode()).hexdigest()
+        digest = sha256((agent+':'+(observer or identity)).encode()).hexdigest()
         target = registry_directory()/(digest+'.json')
         now = time.time() if now is None else now
         data = {'agent': agent, 'session_id': identity, 'aliases': aliases,
                 'cwd': str(cwd), 'choices': choices, 'last_seen': now}
-        if target.exists() and 0 <= now-target.stat().st_mtime < 3:
+        if target.exists() and 0 <= now-target.stat().st_mtime < HEARTBEAT_SECONDS:
             old = json.loads(target.read_text(encoding='utf-8'))
             if isinstance(old, dict) and all(old.get(key) == data[key] for key in ('session_id', 'aliases', 'cwd', 'choices')):
                 return

@@ -143,6 +143,8 @@ agent-theme set --session SESSION_ID --rotation activity  # 此会话按实际�
 
 从旧版升级时，先按下节更新安装，再运行 `agent-theme refresh` 加载新的 Codex HUD 代码。它只刷新经验证的主题渲染面板，保留 Codex 主进程及任务；之后切换主题无需刷新面板或重启会话。Claude 状态栏会在下次调用时加载新代码。选择 `--shell none` 的用户可以直接执行 `python3 "$HOME/.local/share/agent-theme/theme.py"`，参数相同。
 
+Claude 状态栏默认每 **5 秒**定时刷新一次，新消息和工具调用仍会立即触发刷新。需要更快的计时或逐帧动画时，安装时加 `--refresh-interval 1`；间隔越短，CPU 占用越高，见 [资源占用](docs/CONFIGURATION.md#资源占用)。
+
 详细变量和指标含义见 [配置说明](docs/CONFIGURATION.md)。
 
 ## 更新与卸载
@@ -166,6 +168,9 @@ python3 uninstall.py
 ```sh
 python3 -m unittest discover -s tests -p 'test_*.py'
 python3 tools/privacy_audit.py
+
+# 维护素材：用 GIPHY 贴纸 ID 或本地 GIF 替换某个状态的动画（需要 Pillow）
+python3 tools/build_cast.py luffy/wait=J6SIz1OIyrfSj08o5Z
 ```
 
 - **升级 Codex 后主题消失**：重新打开 shell，检查 `type codex` 是否加载了主题函数。入口不依赖更新器管理的 Codex 符号链接。
