@@ -57,8 +57,8 @@
    },
    "wait": {
     "provider": "giphy",
-    "id": "STIvquWRArkyI",
-    "url": "https://media.giphy.com/media/STIvquWRArkyI/giphy.gif"
+    "id": "DWaWnqZ5HZVvO",
+    "url": "https://media.giphy.com/media/DWaWnqZ5HZVvO/giphy.gif"
    },
    "error": {
     "provider": "giphy",
@@ -140,8 +140,8 @@
    },
    "power": {
     "provider": "giphy",
-    "id": "ocMYtK6yU1AE8",
-    "url": "https://media.giphy.com/media/ocMYtK6yU1AE8/giphy.gif"
+    "id": "NKYXby76An9vKog8ln",
+    "url": "https://media.giphy.com/media/NKYXby76An9vKog8ln/giphy.gif"
    }
   }
  },
@@ -193,13 +193,13 @@
    },
    "tool": {
     "provider": "giphy",
-    "id": "axbcxcNThrlte",
-    "url": "https://media.giphy.com/media/axbcxcNThrlte/giphy.gif"
+    "id": "efetFvTFVBNba",
+    "url": "https://media.giphy.com/media/efetFvTFVBNba/giphy.gif"
    },
    "wait": {
     "provider": "giphy",
-    "id": "crgCt9SePcASSuhY39",
-    "url": "https://media.giphy.com/media/crgCt9SePcASSuhY39/giphy.gif"
+    "id": "J6SIz1OIyrfSj08o5Z",
+    "url": "https://media.giphy.com/media/J6SIz1OIyrfSj08o5Z/giphy.gif"
    },
    "error": {
     "provider": "giphy",
@@ -261,8 +261,8 @@
    },
    "talk": {
     "provider": "giphy",
-    "id": "flxcn9dUkCp0NZWbxo",
-    "url": "https://media.giphy.com/media/flxcn9dUkCp0NZWbxo/giphy.gif"
+    "id": "zMhevjY1hjBhawG2ro",
+    "url": "https://media.giphy.com/media/zMhevjY1hjBhawG2ro/giphy.gif"
    },
    "tool": {
     "provider": "giphy",
@@ -396,9 +396,9 @@
     "url": "https://media.tenor.com/vV9t--sZmW0AAAAi/one-punch.gif"
    },
    "think": {
-    "provider": "tenor",
-    "id": "5382806085131754718",
-    "url": "https://media.tenor.com/SrORnXcW3N4AAAAi/saitama-1.gif"
+    "provider": "giphy",
+    "id": "U1bFgsDv8uxtuMC5p7",
+    "url": "https://media.giphy.com/media/U1bFgsDv8uxtuMC5p7/giphy.gif"
    },
    "talk": {
     "provider": "tenor",
@@ -553,8 +553,8 @@
    },
    "error": {
     "provider": "giphy",
-    "id": "oHWnStBAnM1RHlF1CR",
-    "url": "https://media.giphy.com/media/oHWnStBAnM1RHlF1CR/giphy.gif"
+    "id": "edQPk6z0mGtCGYgVCZ",
+    "url": "https://media.giphy.com/media/edQPk6z0mGtCGYgVCZ/giphy.gif"
    },
    "power": {
     "provider": "giphy",
@@ -959,9 +959,9 @@
   },
   "states": {
    "done": {
-    "provider": "tenor",
-    "id": "4320274010163545099",
-    "url": "https://media.tenor.com/O_SyUowmhAsAAAAi/rengoku-tojuro-toujurou.gif",
+    "provider": "giphy",
+    "id": "W8IwSFbHR7p0upZS8B",
+    "url": "https://media.giphy.com/media/W8IwSFbHR7p0upZS8B/giphy.gif",
     "who": "rengoku"
    },
    "idle": {
