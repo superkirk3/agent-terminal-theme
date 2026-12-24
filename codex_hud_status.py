@@ -135,6 +135,124 @@ def config_model(home: Path) -> tuple[str, str]:
         return "Codex", ""
 
 
+def _has_rate_limit_values(limits: object) -> bool:
+    """Reject empty/all-null rate_limits placeholders emitted by newer Codex CLI builds."""
+    if not isinstance(limits, dict):
+        return False
+    for key in ("primary", "secondary"):
+        window = limits.get(key)
+        if isinstance(window, dict) and isinstance(window.get("used_percent"), (int, float)) and window.get("window_minutes"):
+            return True
+    return False
+
+
+def _has_unexpired_limit(limits: tuple[float, dict] | None, now: float) -> bool:
+    if not limits or not _has_rate_limit_values(limits[1]):
+        return False
+    _, data = limits
+    for key in ("primary", "secondary"):
+        window = data.get(key)
+        if not isinstance(window, dict) or not isinstance(window.get("used_percent"), (int, float)):
+            continue
+        reset = window.get("resets_at")
+        if not isinstance(reset, (int, float)) or reset > now:
+            return True
+    return False
+
+
+def merge_limits(
+    session_limits: tuple[float, dict] | None,
+    account_limits: tuple[float, dict] | None,
+    now: float,
+) -> tuple[float, dict] | None:
+    """Prefer the newest valid unexpired account-wide rate limit snapshot."""
+    s_ok = _has_unexpired_limit(session_limits, now)
+    a_ok = _has_unexpired_limit(account_limits, now)
+    if s_ok and a_ok:
+        return account_limits if account_limits[0] >= session_limits[0] else session_limits
+    if a_ok:
+        return account_limits
+    if s_ok:
+        return session_limits
+    return session_limits or account_limits
+
+
+_ACCOUNT_LIMITS_CACHE: dict[Path, tuple[float, tuple[float, dict] | None]] = {}
+
+
+def latest_account_limits(home: Path, now: float, ttl: float = 30.0) -> tuple[float, dict] | None:
+    """Read the freshest unexpired Codex account quota from recent rollout tails."""
+    cached = _ACCOUNT_LIMITS_CACHE.get(home)
+    if cached is not None and now - cached[0] < ttl:
+        return cached[1]
+    root = home / "sessions"
+    if not root.exists():
+        _ACCOUNT_LIMITS_CACHE[home] = (now, None)
+        return None
+    recent = []
+    for path in root.rglob("rollout-*.jsonl"):
+        try:
+            recent.append((path.stat().st_mtime, path))
+        except OSError:
+            continue
+    recent.sort(reverse=True)
+    best: tuple[float, dict] | None = None
+    for _, path in recent[:6]:
+        for row in reversed(tail_rows(path, max_bytes=262_144)):
+            if row.get("type") != "event_msg":
+                continue
+            payload = row.get("payload") or {}
+            if payload.get("type") != "token_count":
+                continue
+            rl = payload.get("rate_limits")
+            if not _has_rate_limit_values(rl):
+                continue
+            ts = when(row.get("timestamp"))
+            candidate = (ts, rl)
+            if _has_unexpired_limit(candidate, now):
+                if best is None or ts > best[0]:
+                    best = candidate
+                break
+    _ACCOUNT_LIMITS_CACHE[home] = (now, best)
+    return best
+
+
+def discover_new_session(
+    home: Path,
+    cwd: str,
+    since: float,
+    exclude_ids: set[str] | None = None,
+) -> tuple[str, Path] | None:
+    """Bind a newly launched Codex CLI session when app-server owns the rollout FD."""
+    excluded = exclude_ids or set()
+    candidates: list[tuple[float, str, Path]] = []
+    for path in recent_paths(home, since):
+        meta = session_meta(path)
+        sid = meta.get("id") or meta.get("session_id") or ""
+        if not sid or sid in excluded:
+            continue
+        source = meta.get("source")
+        originator = str(meta.get("originator") or "").lower()
+        is_cli = (
+            (isinstance(source, str) and ("cli" in source.lower() or "tui" in source.lower()))
+            or "tui" in originator
+            or "cli" in originator
+        )
+        if not is_cli:
+            continue
+        if cwd and meta.get("cwd") != cwd:
+            continue
+        created = when(meta.get("timestamp"))
+        if created and created < since - 5:
+            continue
+        candidates.append((abs((created or since) - since), sid, path))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0])
+    _, sid, path = candidates[0]
+    return sid, path
+
+
 def summarize(rows: list[dict], now: float, fallback_model: tuple[str, str], previous: dict | None = None) -> dict:
     model, effort = fallback_model
     previous = previous or {}
@@ -152,6 +270,7 @@ def summarize(rows: list[dict], now: float, fallback_model: tuple[str, str], pre
     last_total_output = previous.get('_last_total_output')
     service_tier = previous.get('service_tier')
     tier_known = previous.get('tier_known', False)
+    cache_ratio = previous.get('cache_ratio')
     for row in rows:
         timestamp = when(row.get("timestamp"))
         payload = row.get("payload") or {}
@@ -207,9 +326,14 @@ def summarize(rows: list[dict], now: float, fallback_model: tuple[str, str], pre
                 context_window = int(window)
             inputs = last.get("input_tokens")
             outputs = last.get("output_tokens")
+            cached_in = last.get("cached_input_tokens")
+            if isinstance(inputs, (int, float)) and inputs > 0 and isinstance(cached_in, (int, float)):
+                cache_ratio = max(0.0, min(1.0, float(cached_in) / float(inputs)))
+            elif isinstance(usage.get("input_tokens"), (int, float)) and usage["input_tokens"] > 0 and isinstance(usage.get("cached_input_tokens"), (int, float)):
+                cache_ratio = max(0.0, min(1.0, float(usage["cached_input_tokens"]) / float(usage["input_tokens"])))
             if isinstance(window, (int, float)) and window > 0 and isinstance(inputs, (int, float)):
                 context_used = max(0, min(100, round(100 * (inputs + (outputs or 0)) / window)))
-            if payload.get("rate_limits"):
+            if _has_rate_limit_values(payload.get("rate_limits")):
                 latest_limits = (timestamp, payload["rate_limits"])
 
     busy = bool(started and started > ended)
@@ -231,6 +355,7 @@ def summarize(rows: list[dict], now: float, fallback_model: tuple[str, str], pre
         '_last_total_output': last_total_output,
         'service_tier': service_tier,
         'tier_known': tier_known,
+        'cache_ratio': cache_ratio,
         'speed_label': 'AVG',
     }
 

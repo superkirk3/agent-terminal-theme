@@ -402,8 +402,12 @@ def pill_bar(pct, enabled, cells=16, pace=None, tone=None):
     return "".join(parts)
 
 
+def _reset_tag(duration):
+    return f"↻ {duration}" if duration else ""
+
+
 def quota_data(data, window, now):
-    """Return (percent, countdown, pace percent, ahead of pace)."""
+    """Return (percent, reset countdown, pace percent, ahead of pace)."""
     if not isinstance(data, dict):
         data = {}
     pct = number(data.get("used_percentage"))
@@ -414,7 +418,7 @@ def quota_data(data, window, now):
     if reset_at is None:
         return pct, "", None, False
     pace = min(100, max(0, 100 * (1 - (reset_at - now) / window)))
-    return pct, countdown(reset_at, now), pace, pct > pace + 10
+    return pct, _reset_tag(countdown(reset_at, now)), pace, pct > pace + 10
 
 
 def mood_from_usage(*percentages):
@@ -599,6 +603,45 @@ def cast_animation(character, wanted):
     return None
 
 
+def _transcript_output_tokens(path, st):
+    """Session output tokens, parsing only what was appended since the last call."""
+    name = f"out-{zlib.crc32(str(path).encode()):08x}.json"
+    state = _read_disk_cache(name, 30 * 86400)
+    identity = [st.st_dev, st.st_ino]
+    try:
+        if state["id"] != identity or not 0 <= state["offset"] <= st.st_size:
+            state = None
+    except (KeyError, TypeError):
+        state = None
+    state = state or {"id": identity, "offset": 0, "total": 0, "recent": {}}
+    start, recent = state["offset"], state["recent"]
+    with open(path, "rb") as stream:
+        stream.seek(start)
+        for raw_line in stream:
+            if not raw_line.endswith(b"\n"):
+                break  # still being written; read it again next time
+            state["offset"] += len(raw_line)
+            if b'"output_tokens"' not in raw_line or b'"assistant"' not in raw_line:
+                continue
+            try:
+                item = json.loads(raw_line)
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if not isinstance(item, dict) or item.get("type") != "assistant" or item.get("isSidechain"):
+                continue
+            msg = item.get("message") or {}
+            mid = msg.get("id")
+            out = number((msg.get("usage") or {}).get("output_tokens"))
+            if mid and out is not None and out > recent.get(mid, 0):
+                state["total"] += out - recent.get(mid, 0)
+                recent[mid] = out
+    if state["offset"] != start:
+        # Streamed records of one reply are close together; keep only recent ids.
+        state["recent"] = dict(list(recent.items())[-200:])
+        _write_disk_cache(name, state)
+    return int(state["total"])
+
+
 def _transcript_summary(path):
     """Cached tail analysis keyed by file identity, mtime_ns and size."""
     if not path:
@@ -614,10 +657,13 @@ def _transcript_summary(path):
         return mem[1], age
     cache_name = f"tr-{zlib.crc32(str(path).encode()):08x}.json"
     disk = _read_disk_cache(cache_name, 300)
-    if isinstance(disk, dict) and disk.get("sig") == sig and isinstance(disk.get("summary"), dict):
+    if (isinstance(disk, dict) and disk.get("sig") == sig
+            and isinstance(disk.get("summary"), dict)
+            and "total_output_tokens" in disk["summary"]):
         _TRANSCRIPT_CACHE[path] = (sig, disk["summary"])
         return disk["summary"], age
     try:
+        total_out = _transcript_output_tokens(path, st)
         with open(path, "rb") as stream:
             stream.seek(0, os.SEEK_END)
             end = stream.tell()
@@ -669,6 +715,13 @@ def _transcript_summary(path):
             last_tool_use = (msg.get("stop_reason") == "tool_use" or
                              any(isinstance(part, dict) and part.get("type") == "tool_use" for part in parts))
             last_has_text = any(isinstance(part, dict) and part.get("type") == "text" for part in parts)
+    tr_model = ""
+    for rec in reversed(records):
+        if rec.get("type") == "assistant":
+            m = (rec.get("message") or {}).get("model")
+            if isinstance(m, str) and m:
+                tr_model = m
+                break
     summary = {
         "last_type": last_type,
         "last_interrupted": last_interrupted,
@@ -676,6 +729,8 @@ def _transcript_summary(path):
         "last_has_text": last_has_text,
         "last_is_error": last_is_error,
         "speed": tokens_per_second(records),
+        "total_output_tokens": total_out,
+        "model": tr_model,
         "permission": perm,
     }
     _TRANSCRIPT_CACHE[path] = (sig, summary)
@@ -818,15 +873,19 @@ def tokens_per_second(records):
     if output <= 0:
         return None
     # Streamed chunks land milliseconds apart, so time the reply from the
-    # record that triggered it rather than from its own first chunk.
+    # preceding conversation message rather than internal progress records.
     first = records.index(group[0])
-    trigger = next((r for r in reversed(records[:first]) if r.get("timestamp")), group[0])
+    trigger = next(
+        (r for r in reversed(records[:first])
+         if r.get("timestamp") and r.get("type") in ("user", "assistant")),
+        next((r for r in reversed(records[:first]) if r.get("timestamp")), group[0]),
+    )
     try:
         from datetime import datetime
         start = datetime.fromisoformat(trigger["timestamp"].replace("Z", "+00:00"))
         end = datetime.fromisoformat(group[-1]["timestamp"].replace("Z", "+00:00"))
         seconds = (end - start).total_seconds()
-        return output / seconds if 0 < seconds < 600 else None
+        return output / seconds if 0.5 < seconds < 600 else None
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -838,7 +897,7 @@ def _find_git_dir(cwd):
         return None
     for parent in (current, *current.parents):
         dot = parent / ".git"
-        if dot.is_dir():
+        if dot.is_dir() and (dot / "HEAD").is_file():
             return dot
         if dot.is_file():
             try:
@@ -1188,8 +1247,12 @@ def kitty_target(session):
     pane = os.environ.get("TMUX_PANE")
     if pane:
         info = tmux("display-message", "-p", "-t", pane,
-                    "#{client_pid}-#{client_created} #{pane_tty}").split()
-        return (info[0], info[1], True) if len(info) == 2 and info[0] != "-" else None
+                    "#{client_pid}-#{client_created} #{pane_tty} #{window_active} #{allow-passthrough}").split()
+        if len(info) >= 2 and info[0] != "-":
+            if len(info) >= 4 and info[3] == "on" and info[2] != "1":
+                return None
+            return (info[0], info[1], True)
+        return None
     name = terminal_path()
     return (f"{name.replace('/', '_')}-{session or os.getppid()}", name, False) if name else None
 
@@ -1238,8 +1301,21 @@ def _is_rex_env():
 
 
 def kitty_rgb_id(key):
-    """24-bit image ID for terminals like Rex where 256-color MSB diacritics are blank."""
+    """24-bit image ID for direct Rex sessions where 24-bit foreground colors are preserved."""
     return (zlib.crc32(f"agent-theme:rgb:{key}".encode()) & 0xffffff) or 1
+
+
+def kitty_256_id(key):
+    """256-color palette ID (16..231, MSB=0) surviving Claude Code's tmux 256-color downgrade."""
+    return 16 + (zlib.crc32(f"agent-theme:256:{key}".encode()) % 216)
+
+
+def kitty_256_rows(image_id):
+    """256-color Kitty placeholder rows with 2 diacritics (row, col=0; MSB=0)."""
+    colour = "\x1b[38;5;%dm" % (image_id & 255)
+    return [colour + KITTY_PLACEHOLDER + chr(KITTY_DIACRITICS[y]) + chr(KITTY_DIACRITICS[0]) +
+            KITTY_PLACEHOLDER * (AVATAR[0] - 1) + "\x1b[39m"
+            for y in range(AVATAR[1])]
 
 
 def kitty_ready(key, session):
@@ -1252,13 +1328,18 @@ def kitty_ready(key, session):
     if not frames:
         return False
     rex = _is_rex_env()
-    image_id = kitty_rgb_id(key) if rex else kitty_id(key)
+    if rex and wrap:
+        image_id, tag = kitty_256_id(key), "s256"
+    elif rex:
+        image_id, tag = kitty_rgb_id(key), "s"
+    else:
+        image_id, tag = kitty_id(key), "a"
     try:
         newest = int(max(frame.stat().st_mtime for frame in frames))
     except (OSError, ValueError):
         return False
     stamp = Path(_temp_dir()) / (
-        f"naruto-kgp-{_uid()}-{client}-{image_id}-{'s' if rex else 'a'}-{newest}")
+        f"naruto-kgp-{_uid()}-{client}-{image_id}-{tag}-{newest}")
     try:
         if time.time() - stamp.stat().st_mtime < KITTY_TTL:
             return True
@@ -1490,7 +1571,7 @@ def _agy_quota_gauges(quota_map, now):
             continue
         used_pct = min(100.0, max(0.0, (1.0 - rem) * 100.0))
         reset_secs = number(bucket.get("reset_in_seconds"))
-        note = countdown(now + reset_secs, now) if reset_secs is not None and reset_secs > 0 else ""
+        note = _reset_tag(countdown(now + reset_secs, now)) if reset_secs is not None and reset_secs > 0 else ""
         key = str(raw_name or "").strip().lower()
         label = aliases.get(key)
         if not label:
@@ -1500,6 +1581,52 @@ def _agy_quota_gauges(quota_map, now):
     # Prioritize the most constrained quota buckets first.
     parsed.sort(key=lambda item: (item[0], item[1]))
     return [(label, used_pct, note, None, False) for _, label, used_pct, note in parsed[:2]]
+
+
+def _resolve_context(context, model_data, agent):
+    """Return (used_tokens, window_size, effective_limit, used_pct).
+
+    Reconciles Claude Code's current_usage against effective auto-compact
+    ceilings (e.g., 400k usable budget inside a 1M model window) so percentage
+    and used/limit always agree mathematically.
+    """
+    size = number(context.get("context_window_size")) or (
+        1_000_000 if "[1m]" in (model_data.get("id") or "").lower() else 200_000
+    )
+    cu = context.get("current_usage") or {}
+    cu_in = number(cu.get("input_tokens"))
+    cu_cc = number(cu.get("cache_creation_input_tokens")) or 0
+    cu_cr = number(cu.get("cache_read_input_tokens")) or 0
+    cu_used = (cu_in + cu_cc + cu_cr) if cu_in is not None else None
+    used = cu_used if (agent == "claude" and cu_used is not None and cu_used > 0) else number(context.get("total_input_tokens"))
+    pct = number(context.get("used_percentage"))
+    if pct is None and used is not None:
+        pct = 100 * used / size
+    if pct is not None:
+        pct = min(100, max(0, pct))
+    if pct is not None and (used is None or agent == "agy" or used > size):
+        used = pct * size / 100
+    ctx_limit = size
+    if agent == "claude" and pct is not None and pct >= 2 and used is not None and used > 0:
+        # Exact floor-rounding interval for the ceiling L where pct = floor(used / L * 100).
+        lo = used * 100.0 / (pct + 1.0)
+        hi = used * 100.0 / pct
+        if not (lo * 0.94 <= size <= hi * 1.06) and hi < size * 0.9:
+            chosen = None
+            for step in (100_000, 50_000, 10_000):
+                first = int((lo * 0.97 + step - 1) // step) * step
+                cands = []
+                val = first
+                while val <= hi * 1.03:
+                    if val > 0:
+                        cands.append(val)
+                    val += step
+                if cands:
+                    mid = (lo + hi) / 2.0
+                    chosen = min(cands, key=lambda c: abs(c - mid))
+                    break
+            ctx_limit = chosen or round(((lo + hi) / 2.0) / 10_000) * 10_000
+    return used, size, ctx_limit, pct
 
 
 def render(data, now=None, forced=None):
@@ -1522,29 +1649,21 @@ def render(data, now=None, forced=None):
     if identity and data.get("_theme_register", True):
         theme_sessions.register(agent, identity, cwd, selection, aliases,
                                 observer=data.get("_theme_observer"))
-    model_data = data.get("model") or {}
-    model = model_data.get("display_name") or model_data.get("id") or "Unknown"
+    raw_model = data.get("model")
+    model_data = raw_model if isinstance(raw_model, dict) else {}
+    model = (model_data.get("display_name") or model_data.get("id")
+             or (raw_model if isinstance(raw_model, str) else "") or "")
     effort_data = data.get("effort")
     if not effort_data and isinstance(model_data, dict):
         effort_data = model_data.get("effort")
     effort = (effort_data.get("level") if isinstance(effort_data, dict) else effort_data)
     effort = effort or data.get("effort_level") or ""
     context = data.get("context_window") or {}
-    size = number(context.get("context_window_size")) or (
-        1_000_000 if "[1m]" in (model_data.get("id") or "").lower() else 200_000
-    )
-    used = number(context.get("total_input_tokens"))
-    pct = number(context.get("used_percentage"))
-    if pct is None and used is not None:
-        pct = 100 * used / size
-    if pct is not None:
-        pct = min(100, max(0, pct))
-    # Antigravity (and some cumulative payloads) report session-total input tokens
-    # alongside current-window used_percentage; derive current used tokens from pct.
-    if pct is not None and (used is None or agent == "agy" or used > size):
-        used = pct * size / 100
+    used, size, ctx_limit, pct = _resolve_context(context, model_data, agent)
     transcript = _transcript_summary(data.get("transcript_path"))
     summary, age = transcript if transcript else (None, 0.0)
+    if not model:
+        model = (summary.get("model") if summary else "") or "Unknown"
     agy_cast_state = None
     if agent == "agy" and ("agent_state" in data or data.get("tool_confirmation_pending")):
         agy_state, agy_cast_state = _agy_activity(data)
@@ -1558,8 +1677,22 @@ def render(data, now=None, forced=None):
     cost_data = data.get("cost") or {}
     api_ms = number(cost_data.get("total_api_duration_ms"))
     output_total = number(context.get("total_output_tokens"))
-    if agent == "claude" and api_ms and output_total is not None:
-        speed, speed_label = output_total / (api_ms / 1000), "API"
+    if agent == "claude" and api_ms and api_ms > 0:
+        cu_out = number((context.get("current_usage") or {}).get("output_tokens"))
+        req_count = number((data.get("prompt_cache") or {}).get("requests")) or 0
+        tr_out = number(summary.get("total_output_tokens")) if summary else None
+        single_turn_only = (
+            output_total is not None and cu_out is not None
+            and output_total == cu_out and req_count > 1
+        )
+        if tr_out is not None and tr_out > (output_total or 0):
+            session_out = tr_out
+        elif output_total is not None and not single_turn_only and output_total > 0:
+            session_out = output_total
+        else:
+            session_out = None
+        if session_out is not None and session_out > 0:
+            speed, speed_label = session_out / (api_ms / 1000), "API"
     rate = data.get("rate_limits") or {}
     home = str(Path.home())
     path = "~" + cwd[len(home):] if cwd == home or cwd.startswith(home + os.sep) else cwd
@@ -1622,7 +1755,7 @@ def render(data, now=None, forced=None):
         effort_text = ""
     core_parts = [model_name, ctx_cap] + ([effort_text] if effort_text else [])
     core = " · ".join(core_parts)
-    ctx_note = f"{token_count(used)}/{token_count(size)}" if pct is not None else ""
+    ctx_note = f"{token_count(used)}/{token_count(ctx_limit)}" if pct is not None else ""
     if agy_quotas:
         gauges = (("CTX", pct, ctx_note, None, False),) + tuple(agy_quotas)
     else:
@@ -1639,8 +1772,10 @@ def render(data, now=None, forced=None):
     expires = number(cache.get("expires_at"))
     if expires is not None and cache.get("warm") and expires > now:
         cache_note = f"warm {int(expires - now) // 60}:{int(expires - now) % 60:02d}"
+    elif "warm" in cache and hit is not None:
+        cache_note = "warm" if cache.get("warm") else "cold"
     else:
-        cache_note = "cold" if hit is not None else ""
+        cache_note = ""
     if hit is None:
         cu = context.get("current_usage") or {}
         c_read = number(cu.get("cache_read_input_tokens"))
@@ -1782,6 +1917,10 @@ def render(data, now=None, forced=None):
                 ("TOKS", paint(token_count(data.get("_total_tokens")), "text", True))
                 if agent == "copilot" else ("COST", cost_val),
             ]
+        elif not agy_quotas and q5 is None and q7 is not None and hit is not None:
+            # Replace empty 5H row with live prompt cache on 7D-only plans (e.g. Claude / Codex prolite).
+            metrics[1] = ("CACHE", gauge(hit, enabled, cells, tone="green") + "  " +
+                          readout(hit, cache_note, False, good_high=True))
         elif len(metrics) == 2:
             extra_val = paint(agy_extras, "cyan") if agy_extras else (
                 paint(f"${cost:.2f}", "text", True) if cost is not None else paint("—", "dim"))
@@ -1814,15 +1953,20 @@ def render(data, now=None, forced=None):
     def usage():
         """(label, percent, note, pace, tone override) for secondary layouts."""
         rows = [("CTX", pct, ctx_note, None, None)]
+        cache_tone = None if hit is None else "green" if hit >= 80 else "amber" if hit >= 50 else "red"
         if agy_quotas:
             for lbl, val, note, pace, _ in agy_quotas:
                 rows.append((lbl, val, note, pace, None))
         elif quota_known:
-            rows += [("5H", q5, q5_reset, q5_pace, None),
-                     ("7D", q7, q7_reset, q7_pace, None)]
+            if q5 is None and q7 is not None:
+                rows.append(("7D", q7, q7_reset, q7_pace, None))
+                if hit is not None:
+                    rows.append(("CACHE", hit, cache_note, None, cache_tone))
+            else:
+                rows += [("5H", q5, q5_reset, q5_pace, None),
+                         ("7D", q7, q7_reset, q7_pace, None)]
         else:
-            tone = None if hit is None else "green" if hit >= 80 else "amber" if hit >= 50 else "red"
-            rows.append(("CACHE", hit, cache_note, None, tone))
+            rows.append(("CACHE", hit, cache_note, None, cache_tone))
         return rows
 
     def hmeter(label, value, note, pace, tone, cells, label_width=0):
@@ -1890,8 +2034,18 @@ def render(data, now=None, forced=None):
             hmeter(*m, cells=s_cells if i else m_cells) for i, m in enumerate(meters))
         if width(meter_str) > inner:
             meter_str = paint("  ·  ", "frame").join(
-                hmeter(*(m if i == 0 else (m[0], m[1], "", m[3], m[4])),
-                       cells=s_cells if i else m_cells) for i, m in enumerate(meters))
+                hmeter(*m, cells=4 if i else 8) for i, m in enumerate(meters))
+        if width(meter_str) > inner:
+            # Compact text fallback for secondary gauges so reset countdowns stay visible.
+            compact_parts = [hmeter(*meters[0], cells=7)]
+            for m in meters[1:]:
+                mtone = m[4] or level_color(m[1])
+                mval = paint(f"{m[1]:.0f}%", mtone, True) if m[1] is not None else paint("—", "dim")
+                part = paint(m[0], "label") + " " + mval
+                if m[2] and m[1] is not None:
+                    part += paint(f" {m[2]}", "muted")
+                compact_parts.append(part)
+            meter_str = paint("  ·  ", "frame").join(compact_parts)
         extras = paint(" · ", "frame").join(meta_extras())
         tail = (" " + speed_styled + " ") if speed_styled else ""
         q_room = max(6, w - width(tail) - (7 if tail else 5))
@@ -2045,12 +2199,16 @@ def render(data, now=None, forced=None):
         row2 = " " + spread(styled_core(max(16, w - width(right_meta) - 4)), right_meta, w - 2)
         meters = usage()
         ctx = meters[0]
-        ctx_cells = max(12, min(22, w - 46)) if len(meters) > 1 else max(14, min(26, w - 30))
+        ctx_cells = max(10, min(20, w - 48)) if len(meters) > 1 else max(14, min(26, w - 30))
         strip_l = hmeter(*ctx, cells=ctx_cells)
-        strip_r = hmeter(*meters[1], cells=8 if w >= 78 else 5) if len(meters) > 1 else ""
-        row3 = surface_box(spread(strip_l, strip_r, w - 2) if strip_r and width(strip_l) + width(strip_r) + 4 <= w - 2
-                           else strip_l, w, "surface")
-        bot_items = [hmeter(*m, cells=8 if w >= 78 else 5) for m in meters[2:]] + meta_extras()
+        strip_r = hmeter(*meters[1], cells=7 if w >= 80 else 4) if len(meters) > 1 else ""
+        if strip_r and width(strip_l) + width(strip_r) + 3 > w - 2:
+            strip_l = hmeter(*ctx, cells=8)
+            strip_r = hmeter(*meters[1], cells=4)
+        placed_m1 = bool(strip_r and width(strip_l) + width(strip_r) + 3 <= w - 2)
+        row3 = surface_box(spread(strip_l, strip_r, w - 2) if placed_m1 else strip_l, w, "surface")
+        rem_meters = meters[2:] if placed_m1 else meters[1:]
+        bot_items = [hmeter(*m, cells=7 if w >= 78 else 4) for m in rem_meters] + meta_extras()
         bot_left = paint("  ·  ", "frame").join(bot_items)
         q_room = w - 2 - width(bot_left) - 4
         row4 = " " + (spread(bot_left, clip(quote_text, q_room), w - 2) if (bot_left and q_room >= 12)
@@ -2074,7 +2232,8 @@ def render(data, now=None, forced=None):
             m1 = meters[1]
             m1_tone = m1[4] or level_color(m1[1])
             m1_val = paint(f"{m1[1]:3.0f}%", m1_tone, True) if m1[1] is not None else paint("  —", "dim")
-            row3_parts.append(paint(m1[0], "label") + " " + dot_bar(m1[1], 8, m1[4]) + " " + m1_val)
+            row3_parts.append(paint(m1[0], "label") + " " + dot_bar(m1[1], 8, m1[4]) + " " + m1_val +
+                              (paint(f"  {m1[2]}", "muted") if m1[2] and m1[1] is not None else ""))
         row3 = paint("   ·   ", "frame").join(row3_parts)
         bot_parts = []
         for m in meters[2:]:
@@ -2109,7 +2268,12 @@ def render(data, now=None, forced=None):
         if data.get("_text_panel_only"):
             return "\n".join(clip(row, columns) for row in rows)
         if protocol == "kitty" and kitty_ready(portrait_key, raw_session_id):
-            avatar = kitty_slot_rows(kitty_rgb_id(portrait_key)) if _is_rex_env() else kitty_rows(portrait_key)
+            if _is_rex_env() and os.environ.get("TMUX_PANE"):
+                avatar = kitty_256_rows(kitty_256_id(portrait_key))
+            elif _is_rex_env():
+                avatar = kitty_slot_rows(kitty_rgb_id(portrait_key))
+            else:
+                avatar = kitty_rows(portrait_key)
         elif png.is_file() and protocol == "iterm":
             # Braille blanks survive Claude Code trimming leading spaces;
             # draw_image_later fills the area with the PNG.

@@ -66,6 +66,22 @@ class RefreshCostTest(unittest.TestCase):
         self.assertEqual(statusline.choose_character(cast, 'session', '/tmp', now+90, pinned=''), name)
         self.assertNotEqual(registry.stat().st_mtime_ns, before)
 
+    def test_transcript_tokens_are_counted_incrementally(self):
+        def row(identity, tokens, **extra):
+            return json.dumps({'type': 'assistant', 'message': {
+                'id': identity, 'usage': {'output_tokens': tokens}}, **extra})+'\n'
+        path = Path(self.temp.name)/'session.jsonl'
+        def count(): return statusline._transcript_output_tokens(str(path), path.stat())
+        path.write_text(row('a', 5)+row('a', 9)+row('side', 50, isSidechain=True))
+        self.assertEqual(count(), 9)
+        partial = row('b', 4)
+        with path.open('a') as stream: stream.write(row('a', 12)+partial[:20])
+        self.assertEqual(count(), 12)
+        with path.open('a') as stream: stream.write(partial[20:])
+        self.assertEqual(count(), 16)
+        path.write_text(row('c', 3))
+        self.assertEqual(count(), 3)
+
     def test_pane_clients_needs_one_tmux_call(self):
         reply = '1|0|1|1\n10|100|rex 0.1.0|256,RGB|attached,focused|2000'
         with patch.object(portable_images, 'tmux', return_value=reply) as tmux:

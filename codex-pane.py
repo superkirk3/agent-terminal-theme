@@ -246,6 +246,7 @@ def main():
     previous_osc_status = None
     state = None
     owned = ''
+    discovered_id = ''
     bound = None
     next_state = next_owner = next_visibility = 0
     render_needed = True
@@ -290,11 +291,20 @@ def main():
             if now >= next_state:
                 if args.owner_pid and now >= next_owner:
                     owned = owner_session(args.owner_pid, home)
-                    next_owner = now + (10.0 if owned else 3.0)
+                    if not copilot and not owned and not args.session_id and not discovered_id:
+                        claimed = {
+                            r.get('session_id', '')
+                            for r in theme_sessions.records(now)
+                            if r.get('agent') == 'codex' and r.get('session_id')
+                        }
+                        found = counters.discover_new_session(home, args.cwd, args.since, exclude_ids=claimed)
+                        if found:
+                            discovered_id, args.log = found
+                    next_owner = now + (10.0 if (owned or discovered_id) else 3.0)
                 if args.owner_pid:
                     # Explicit resume/session IDs remain authoritative when a
                     # CLI delegates its file writer outside this process tree.
-                    wanted = owned or args.session_id
+                    wanted = owned or args.session_id or discovered_id
                     # Finding a rollout walks the sessions tree, so keep the match.
                     if wanted != bound or not args.log or not Path(args.log).exists():
                         args.log = adapter.session_by_id(home, wanted) if wanted else None
@@ -302,7 +312,10 @@ def main():
                     state = adapter.session_counters(args.log, now, counters.config_model(home) if not copilot else None)
                 elif copilot: state = adapter.session_counters(args.log, now)
                 else: state = counters.current_state(args, now, home)
-                session_identity = owned or args.session_id or args.instance
+                if not copilot and isinstance(state, dict):
+                    state['limits'] = counters.merge_limits(
+                        state.get('limits'), counters.latest_account_limits(home, now), now)
+                session_identity = owned or args.session_id or discovered_id or args.instance
                 next_state = now + (STATE_HIDDEN if not visible else
                                     STATE_BUSY if state.get('busy') else STATE_IDLE)
                 render_needed = True
