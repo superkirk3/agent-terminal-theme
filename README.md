@@ -1,6 +1,6 @@
 # Agent Terminal Theme
 
-为 **Codex CLI**、**Claude Code**、**GitHub Copilot CLI（WSL）** 和 **Antigravity CLI (`agy`)** 提供统一的动漫/体育状态栏：16 组角色、8 种精调暗色布局、中英文台词、人物轮播、FZF 实时真图预览与一键随机，以及终端内的真实动画。
+为 **Codex CLI**、**Claude Code**、**GitHub Copilot CLI（WSL）** 和 **Antigravity CLI (`agy`)** 提供统一的动漫/体育状态栏：16 组角色（各有专属双色渐变）、3 套旗舰布局与 8 种经典布局、中英文台词、人物轮播、FZF 实时真图预览与一键随机，以及终端内的真实动画。
 
 适用于 **macOS** 和 **Windows + WSL / Rex**。运行时仅使用 Python 标准库；主题本身不需要 API key，也不会上传会话或配置。
 
@@ -16,7 +16,7 @@
 | Windows Terminal · WSL | 启用 SIXEL 的 tmux 真实图像（含 tmux 3.6 静态帧保护） | 彩色字符头像回退 |
 | 其他终端 | 彩色字符头像回退 | 彩色字符头像回退 |
 
-Codex 使用单独的五行 tmux HUD；Claude Code 与 Antigravity CLI (`agy`) 使用官方 `statusLine` 命令。它们共享素材、主题偏好和 8 套布局，但接入方式不同。
+Codex 使用单独的五行 tmux HUD；Claude Code 与 Antigravity CLI (`agy`) 使用官方 `statusLine` 命令。它们共享素材、主题偏好和全部布局，但接入方式不同。
 
 Copilot 在 WSL 复用 Codex 的独立 tmux 图片/文字面板，保留真实动图。它不覆盖 Copilot 已有的 `statusLine`、账户或模型设置；已运行的 tmux Copilot 也可挂载面板，见 [Copilot 接入](docs/COPILOT.md)。
 
@@ -125,7 +125,13 @@ AGENT_THEME_WINDOWS_TEXT=1 codex
 
 角色（16 组）：`naruto`、`goku`、`luffy`、`gojo`、`doraemon`、`saitama`、`mob`、`levi`、`natsu`、`ryoma`、`bleach`、`kimetsu`、`nba`、`kuroko`、`slamdunk`、`haikyu`。
 
-布局（8 种）：`mecha`、`minimal`、`card`、`pill`、`scoreboard`、`cyber`、`glass`、`zen`；默认随机选择并尽量在同一会话中保持稳定。素材含多种状态，缺少的状态会使用回退动画。
+旗舰布局（3 种，默认随机从中选择）：
+
+- `aura`：整块铭牌，角色色从头像一侧向右发光淡出。
+- `hero`：角色名以渐变像素大字显示，下方是通栏能量条；窗口太窄时自动改用 `aura`。
+- `arcade`：格斗游戏风格的斜切名牌与能量条。
+
+经典布局（8 种）：`mecha`、`minimal`、`card`、`pill`、`scoreboard`、`cyber`、`glass`、`zen`，需要手动选择。随机结果在同一会话中尽量保持稳定。素材含多种状态，缺少的状态会使用回退动画。
 
 ### 人物自动轮播、Fast 与速度
 
@@ -137,7 +143,7 @@ agent-theme set --agent copilot --cast bleach --style mecha
 agent-theme set --session SESSION_ID --rotation activity  # 此会话按实际工作状态选头像
 ```
 
-仅当 CLI 明确开启 Fast / Ultra 模式时才会显示简洁的 `✦ FAST` / `✦ ULTRA` 微标签，关闭或未上报时自动隐藏，减少视觉噪音。速度行已改为明确的平均值：Codex `AVG` 是整轮输出 token / 整轮耗时，包含工具与等待；Copilot `API` 是最近单次请求输出 token / API 耗时；Claude 有累计 API 耗时时显示 `API`，否则显示转录估计 `EST`。这些都不是瞬时解码速度。详见 [指标口径](docs/CONFIGURATION.md#显示内容)。
+仅当 CLI 明确开启 Fast / Ultra 模式时才会显示简洁的 `FAST` / `ULTRA` 微标签，关闭或未上报时自动隐藏，减少视觉噪音。速度行已改为明确的平均值：Codex `AVG` 是整轮输出 token / 整轮耗时，包含工具与等待；Copilot `API` 是最近单次请求输出 token / API 耗时；Claude 有累计 API 耗时时显示 `API`，否则显示转录估计 `EST`。这些都不是瞬时解码速度。详见 [指标口径](docs/CONFIGURATION.md#显示内容)。
 
 `--cast random` / `--style random` 表示按会话自动选择。若之前在 shell 中 `export` 了角色或布局，`agent-theme show` 会提示覆盖。可以用 `--session` 直接覆盖指定会话；若要让整个客户端跟随默认值，需去掉这些变量后启动新会话。
 

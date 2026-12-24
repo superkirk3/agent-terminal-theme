@@ -13,7 +13,7 @@ import tempfile
 
 SOURCE = Path(__file__).resolve().parent
 REFRESH_SECONDS = 5  # the CLI also refreshes by itself on every message and tool call
-RUNTIME = ('lazy_modules.py', 'theme_config.py', 'theme_sessions.py', 'theme_refresh.py', 'theme.py', 'windows_paste.py', 'windows-paste.zsh', 'statusline.py', 'statusline_core.py', 'codex-launch.py', 'codex-hud.py', 'codex-pane.py',
+RUNTIME = ('lazy_modules.py', 'theme_config.py', 'theme_sessions.py', 'theme_refresh.py', 'theme.py', 'windows_paste.py', 'windows-paste.zsh', 'statusline.py', 'statusline_core.py', 'signature_layouts.py', 'codex-launch.py', 'codex-hud.py', 'codex-pane.py',
            'copilot-launch.py', 'copilot_attach.py', 'copilot_hud_status.py',
            'codex_hud_status.py', 'portable_images.py', 'sixel_frames.py',
            'native_avatar.py', 'native_hud.py', 'shell.sh', 'cast.json',

@@ -118,7 +118,7 @@ class VisualTest(unittest.TestCase):
                 '_text_panel_only': True, '_image_protocol': '', '_theme_register': False}
         for style in config.STYLES:
             config.save_selection('codex', cast='saitama', style=style)
-            text = statusline.render(data, now=1000)
+            text = statusline.ESCAPE.sub('', statusline.render(data, now=1000))
             self.assertIn('granular 2/5', text.lower())
             self.assertNotIn('SANDBOX', text.upper())
             self.assertNotIn('FALSE', text.upper())
@@ -155,7 +155,7 @@ class VisualTest(unittest.TestCase):
             config.save_selection('codex', cast=cast, style=style, rotation='activity')
             rendered = statusline.render(data, now=1000)
             self.assertEqual(len(rendered.splitlines()), 5)
-            self.assertIn('✦ FAST', rendered)
+            self.assertIn('\uf0e7 FAST', rendered)
             self.assertIn('ON-REQUEST', rendered)
             # Never duplicate identical state labels in the same header row.
             first_line = statusline.ESCAPE.sub('', rendered.splitlines()[0])
@@ -185,8 +185,8 @@ class VisualTest(unittest.TestCase):
                 '_theme_register': False, 'service_tier': 'priority', '_activity_state': 'IDLE'}
         for style in config.STYLES:
             config.save_selection('claude', cast='luffy', style=style)
-            rendered = statusline.render(data, now=1000)
-            self.assertIn('✦ FAST', rendered)
+            rendered = statusline.ESCAPE.sub('', statusline.render(data, now=1000))
+            self.assertIn('\uf0e7 FAST', rendered)
             self.assertNotIn('no repo', rendered)
             self.assertLessEqual(len(rendered.splitlines()), 5)
         data['service_tier'] = None

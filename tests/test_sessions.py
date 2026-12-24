@@ -119,7 +119,7 @@ class SessionTest(unittest.TestCase):
         sessions.register('codex', 'session-a', '~/projects/example', {'cast': 'luffy', 'style': 'mecha'})
         with patch.object(sys.stdin, 'isatty', return_value=True), \
              patch.object(sys, 'argv', ['agent-theme']), \
-             patch('builtins.input', side_effect=['4', '1', '4']), \
+             patch('builtins.input', side_effect=['4', '1', str(config.STYLES.index('card')+2)]), \
              contextlib.redirect_stdout(io.StringIO()):
             theme.main()
         self.assertEqual(config.effective_preferences('codex', session_id='session-a'), {'cast': 'random', 'style': 'card'})

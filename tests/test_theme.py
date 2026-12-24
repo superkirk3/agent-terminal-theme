@@ -90,7 +90,7 @@ class ThemeTest(unittest.TestCase):
         # target=both; character=random; layout=card
         with patch.object(sys.stdin, 'isatty', return_value=True), \
              patch.object(sys, 'argv', ['agent-theme']), \
-             patch('builtins.input', side_effect=['1', '1', '4']), \
+             patch('builtins.input', side_effect=['1', '1', str(config.STYLES.index('card')+2)]), \
              contextlib.redirect_stdout(output):
             theme.main()
         for agent in config.AGENTS:
@@ -136,7 +136,7 @@ class ThemeTest(unittest.TestCase):
         self.assertEqual(config.effective_preferences('codex')['cast'], 'nba')
         # Right arrow cycles layout live.
         theme.fzf_action(str(state_file), 'style-next')
-        self.assertEqual(config.effective_preferences('codex')['style'], 'minimal')
+        self.assertEqual(config.effective_preferences('codex')['style'], config.STYLES[1])
         # Switching target restores All clients and applies only to the newly selected scope.
         theme.fzf_action(str(state_file), 'target-next')
         # Preview renders scope header, style strip, and 5-line statusline.
@@ -145,7 +145,7 @@ class ThemeTest(unittest.TestCase):
             theme.fzf_preview(str(state_file), 'nba')
         preview_text = preview_out.getvalue()
         self.assertIn('SCOPE', preview_text)
-        self.assertIn('MINIMAL', preview_text)
+        self.assertIn(config.STYLES[1].upper(), preview_text)
         self.assertGreaterEqual(len(preview_text.splitlines()), 7)
 
         # Random emits a valid fzf transform action.

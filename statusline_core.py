@@ -11,11 +11,12 @@ from pathlib import Path
 import re
 import sys
 import time
+from types import SimpleNamespace
 import unicodedata
 import zlib
 
 from lazy_modules import LazyModule
-from theme_config import STYLES, effective_preferences, session_key
+from theme_config import FLAGSHIP_STYLES, STYLES, effective_preferences, session_key
 import theme_sessions
 
 subprocess = LazyModule("subprocess")
@@ -43,11 +44,11 @@ PALETTE = {
     "orange": (245, 160, 96),
     "red": (246, 122, 144),
     "accent": (245, 160, 96),       # harmonized per cast character
+    "accent2": (255, 206, 84),      # second stop of the character gradient
     "accent_dim": (108, 98, 108),   # delicate accent-tinted hairline border
     "accent_tint": (40, 34, 38),    # soft tonal container for accent badges
 }
-_BLOCKS = (" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█")
-_SPINNER = ("◐", "◓", "◑", "◒")
+_SPINNER = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧")
 QUOTE_PAIRS = (
     ("Believe it!", "说到做到，这就是我的忍道！"),
     ("I'll become Hokage!", "总有一天，我要成为火影！"),
@@ -295,7 +296,7 @@ def chip(text, tone, enabled, icon="", bold=True):
 def level_color(pct):
     if pct is None:
         return "muted"
-    return "cyan" if pct < 50 else "amber" if pct < 80 else "red"
+    return "text" if pct < 50 else "amber" if pct < 80 else "red"
 
 
 def heat(position):
@@ -312,8 +313,25 @@ def segment_glyph():
     return os.environ.get("CLAUDE_STATUSLINE_SEGMENT", "")
 
 
+def _pace_cell(pace, cells):
+    """Cell marking how much of the window has elapsed, or None."""
+    if pace is None or pace < 2 or pace > 98 or cells < 4:
+        return None
+    return min(cells - 2, max(1, int(pace * cells / 100)))
+
+
+def _signature_ramp(pct, tone, filled):
+    """Per-cell colours: the character's gradient, or a flat tone near a limit."""
+    if tone is None and pct is not None and pct < 80:
+        start, end = PALETTE["accent"], PALETTE["accent2"]
+    else:
+        end = PALETTE[tone or level_color(pct)]
+        start = _mix(end, PALETTE["surface"], 0.72)
+    return [_mix(end, start, i / max(1, filled - 1)) for i in range(filled)]
+
+
 def gauge(pct, enabled, cells=16, pace=None, tone=None):
-    """High-resolution 8-step sub-cell progress bar on a clean tonal track."""
+    """Low-profile block bar; stacked rows stay visually separate."""
     if not enabled:
         filled = 0 if pct is None else min(cells, max(1 if pct > 0 else 0, round(pct * cells / 100)))
         return "[" + "#" * filled + "-" * (cells - filled) + "]"
@@ -324,30 +342,14 @@ def gauge(pct, enabled, cells=16, pace=None, tone=None):
         return "".join(rgb(custom, fill_col if i < filled else PALETTE["dark"], enabled)
                        for i in range(cells))
     if pct is None:
-        return rgb("─" * cells, PALETTE["dark"], enabled)
-    fill_tone = tone or level_color(pct)
-    base_col = PALETTE[fill_tone]
-    tip_col = _mix((248, 250, 255), base_col, 0.24)
-    track_bg = PALETTE["surface"]
-    eighths = min(cells * 8, max(1 if pct > 0 else 0, round(pct * cells * 8 / 100)))
-    full = eighths // 8
-    rem = eighths % 8
-    pace_cell = (None if (pace is None or pace < 2 or pace > 98 or cells < 4)
-                 else min(cells - 2, max(1, int(pace * cells / 100))))
-    parts = []
-    for i in range(cells):
-        if i == pace_cell and pct is not None:
-            fg = PALETTE["text"]
-            bg = base_col if i < full else track_bg
-            parts.append(rgb("│", fg, enabled, bg))
-        elif i < full:
-            col = tip_col if (i == full - 1 and rem == 0 and full > 1) else base_col
-            parts.append(rgb("█", col, enabled, track_bg))
-        elif i == full and rem > 0:
-            parts.append(rgb(_BLOCKS[rem], tip_col, enabled, track_bg))
-        else:
-            parts.append(rgb(" ", PALETTE["muted"], enabled, track_bg))
-    return "".join(parts)
+        return rgb("▅" * cells, PALETTE["surface_hi"], enabled)
+    filled = min(cells, max(1 if pct > 0 else 0, round(pct * cells / 100)))
+    ramp = _signature_ramp(pct, tone, filled)
+    pace_cell = _pace_cell(pace, cells)
+    return "".join(
+        rgb("▅", _mix(PALETTE["text"], ramp[i] if i < filled else PALETTE["dark"], 0.7) if i == pace_cell
+            else ramp[i] if i < filled else PALETTE["surface_hi"], enabled)
+        for i in range(cells))
 
 
 def hairline_bar(pct, enabled, cells=18, pace=None, tone=None):
@@ -357,53 +359,40 @@ def hairline_bar(pct, enabled, cells=18, pace=None, tone=None):
         return "[" + "#" * filled + "-" * (cells - filled) + "]"
     if pct is None:
         return rgb("─" * cells, PALETTE["dark"], enabled)
-    col = PALETTE[tone or level_color(pct)]
-    tip = _mix((248, 250, 255), col, 0.28)
     halves = min(cells * 2, max(1 if pct > 0 else 0, round(pct * cells * 2 / 100)))
-    full = halves // 2
-    half = halves % 2
-    pace_cell = (None if (pace is None or pace < 2 or pace > 98 or cells < 4)
-                 else min(cells - 2, max(1, int(pace * cells / 100))))
+    full, half = divmod(halves, 2)
+    ramp = _signature_ramp(pct, tone, full + half)
+    pace_cell = _pace_cell(pace, cells)
     parts = []
     for i in range(cells):
-        if i == pace_cell:
-            parts.append(rgb("┼" if i < full else "╵", PALETTE["subtext"], enabled))
-        elif i < full:
-            c = tip if (i == full - 1 and not half and full > 1) else col
-            parts.append(rgb("━", c, enabled))
+        if i < full:
+            parts.append(rgb("━", _mix(PALETTE["text"], ramp[i], 0.7) if i == pace_cell else ramp[i], enabled))
         elif i == full and half:
-            parts.append(rgb("╸", tip, enabled))
+            parts.append(rgb("╸", ramp[i], enabled))
         else:
-            parts.append(rgb("─", PALETTE["dark"], enabled))
+            parts.append(rgb("━" if i == pace_cell else "─",
+                             PALETTE["muted"] if i == pace_cell else PALETTE["dark"], enabled))
     return "".join(parts)
 
 
 def pill_bar(pct, enabled, cells=16, pace=None, tone=None):
-    """Crisp geometric segment bar (▰ / ▱) for pill, scoreboard, and cyber layouts."""
+    """Crisp geometric segment bar for pill, scoreboard, and cyber layouts."""
     if not enabled:
         filled = 0 if pct is None else min(cells, max(1 if pct > 0 else 0, round(pct * cells / 100)))
         return "[" + "#" * filled + "-" * (cells - filled) + "]"
     if pct is None:
-        return rgb("▱" * cells, PALETTE["dark"], enabled)
-    col = PALETTE[tone or level_color(pct)]
-    tip = _mix((248, 250, 255), col, 0.24)
+        return rgb("■" * cells, PALETTE["surface_hi"], enabled)
     filled = min(cells, max(1 if pct > 0 else 0, round(pct * cells / 100)))
-    pace_cell = (None if (pace is None or pace < 2 or pace > 98 or cells < 4)
-                 else min(cells - 2, max(1, int(pace * cells / 100))))
-    parts = []
-    for i in range(cells):
-        if i == pace_cell:
-            parts.append(rgb("│", PALETTE["subtext"], enabled))
-        elif i < filled:
-            c = tip if (i == filled - 1 and filled > 1) else col
-            parts.append(rgb("▰", c, enabled))
-        else:
-            parts.append(rgb("▱", PALETTE["dark"], enabled))
-    return "".join(parts)
+    ramp = _signature_ramp(pct, tone, filled)
+    pace_cell = _pace_cell(pace, cells)
+    return "".join(
+        rgb("■", _mix(PALETTE["text"], ramp[i] if i < filled else PALETTE["dark"], 0.7) if i == pace_cell
+            else ramp[i] if i < filled else PALETTE["surface_hi"], enabled)
+        for i in range(cells))
 
 
 def _reset_tag(duration):
-    return f"↻ {duration}" if duration else ""
+    return f"\uf017  {duration}" if duration else ""
 
 
 def quota_data(data, window, now):
@@ -1717,6 +1706,7 @@ def render(data, now=None, forced=None):
                     "THINKING": "amber"}.get(display, "green")
     marker, marker_tone, quotes, cast_png = MARKER, "orange", QUOTE_PAIRS, None
     person = "漩涡鸣人"
+    cast_who, accent_two = "naruto", (255, 206, 84)
     cast = {} if selection["cast"] == "legacy" else load_cast()
     if cast and not forced:
         name = choose_character(cast, raw_session_id, cwd, now, pinned=selection["cast"])
@@ -1736,6 +1726,9 @@ def render(data, now=None, forced=None):
             # Ensemble packs: each state names who plays it.
             who = ((spec.get("states") or {}).get(shown) or {}).get("who")
             member = (spec.get("members") or {}).get(who) or {}
+            cast_who = who or name
+            accent_two = tuple(member.get("accent2") or spec.get("accent2") or _mix((255, 255, 255), raw_accent, 0.35))
+            PALETTE["accent2"] = accent_two
             marker = member.get("marker") or spec.get("marker") or name.upper()
             person = member.get("name") or spec.get("name") or ""
             marker_tone = "accent"
@@ -1809,7 +1802,7 @@ def render(data, now=None, forced=None):
     # Only surface FAST badge when explicitly enabled (hide noisy OFF/? clutter).
     fast = fast_mode(data)
     if fast in ("ON", "ULTRA"):
-        fast_label = "✦ FAST" if fast == "ON" else f"✦ {fast}"
+        fast_label = "\uf0e7 FAST" if fast == "ON" else f"\uf0e7 {fast}"
         fast_badge = chip(fast_label, "green", enabled)
     else:
         fast_badge = ""
@@ -1861,7 +1854,7 @@ def render(data, now=None, forced=None):
         gap = total - width(left) - width(right)
         return left + " " * gap + right if gap >= 2 else left
 
-    # Shared formatted fragments used across all eight layouts.
+    # Shared formatted fragments used across the classic layouts.
     name_text = marker.replace("·", " ")
     quote_raw = quote(now, quotes)
     quote_text = (ITALIC if enabled else "") + paint(quote_raw, "muted")
@@ -2128,10 +2121,10 @@ def render(data, now=None, forced=None):
         if pct is None:
             return paint("◦" * dots, "dark")
         filled = min(dots, max(1 if pct > 0 else 0, round(pct * dots / 100)))
-        col = tone or level_color(pct)
+        ramp = _signature_ramp(pct, tone, filled)
         if not enabled:
             return "●" * filled + "◦" * (dots - filled)
-        return paint("●" * filled, col) + paint("◦" * (dots - filled), "dark")
+        return "".join(rgb("●", color, enabled) for color in ramp) + paint("◦" * (dots - filled), "dark")
 
     def scoreboard(total):
         # Modern Telemetry Broadcast Strip: crisp accent header + geometric bars, zero bloat.
@@ -2252,8 +2245,20 @@ def render(data, now=None, forced=None):
     style = selection["style"]
     if style == "random":
         # Like the cast: stable per session, different across sessions.
-        style = STYLES[zlib.crc32((raw_session_id or cwd or "x").encode()) % len(STYLES)]
-    layouts = {"minimal": minimal, "card": card, "pill": pills,
+        style = FLAGSHIP_STYLES[zlib.crc32((raw_session_id or cwd or "x").encode()) % len(FLAGSHIP_STYLES)]
+    def flagship(name):
+        def draw(total):
+            import signature_layouts
+            info = SimpleNamespace(
+                enabled=enabled, colors=(PALETTE["accent"], accent_two), title=cast_who, name=name_text,
+                person=person, state=state, state_tone=state_tone, quote=quote_raw, path=path, git=git,
+                core=core_parts, access=access, speed=speed, meters=usage(),
+                fast={"ON": "FAST", "ULTRA": "ULTRA"}.get(fast, ""),
+                extras=" · ".join(t for t in (cost_text if not quota_known or agent == "agy" else "", agy_extras) if t))
+            return signature_layouts.render(name, info, total)
+        return draw
+
+    layouts = {**{name: flagship(name) for name in FLAGSHIP_STYLES}, "minimal": minimal, "card": card, "pill": pills,
                "scoreboard": scoreboard, "cyber": cyber, "glass": glass, "zen": zen,
                "mecha": lambda total: panel(total, avatar_mode != "small" and columns >= 110)}
 

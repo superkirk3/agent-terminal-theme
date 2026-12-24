@@ -12,7 +12,8 @@ from lazy_modules import LazyModule
 
 tempfile = LazyModule('tempfile')
 
-STYLES = ('mecha', 'minimal', 'card', 'pill', 'scoreboard', 'cyber', 'glass', 'zen')
+FLAGSHIP_STYLES = ('aura', 'hero', 'arcade')  # what "random" picks from
+STYLES = (*FLAGSHIP_STYLES, 'mecha', 'minimal', 'card', 'pill', 'scoreboard', 'cyber', 'glass', 'zen')
 AGENTS = ('codex', 'claude', 'copilot', 'agy')
 FIELDS = ('cast', 'style', 'rotation', 'interval')
 ROOT = Path(__file__).resolve().parent
