@@ -1248,40 +1248,11 @@ def kitty_target(session):
 
 
 def _write_tty_bounded(tty, payload, timeout=0.35):
-    """Write payload to a real PTY with a strict deadline so stalled PTYs never hang."""
+    """Write payload to a real PTY in one piece; a stalled PTY never hangs the caller."""
     if not tty or tty == "/dev/tty":
         return False
-    import select
-    fd = None
-    try:
-        fd = os.open(tty, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
-        view = memoryview(payload)
-        sent = 0
-        total = len(view)
-        deadline = time.monotonic() + timeout
-        while sent < total:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return False
-            _, ready, _ = select.select([], [fd], [], remaining)
-            if not ready:
-                return False
-            try:
-                wrote = os.write(fd, view[sent:sent + 16384])
-            except BlockingIOError:
-                continue
-            if wrote <= 0:
-                return False
-            sent += wrote
-        return True
-    except OSError:
-        return False
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+    from avatar_animator import write_tty
+    return bool(write_tty(tty, payload, timeout))
 
 
 def _is_rex_env():

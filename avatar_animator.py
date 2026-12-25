@@ -19,7 +19,7 @@ SCAN_SECONDS = 1.0
 TAIL_SECONDS = 120   # keep moving this long after the last busy refresh
 STALE_SECONDS = 30   # the status line stopped refreshing: its client is gone
 LINGER_SECONDS = 5   # avoid restarting between two short bursts of work
-WRITE_SECONDS = .5
+WRITE_SECONDS = 1.0
 CACHE_LIMIT = 24
 
 
@@ -62,30 +62,55 @@ def spawn(directory):
                      stderr=subprocess.DEVNULL, start_new_session=True, cwd='/')
 
 
-def write_tty(path, payload):
-    """Write a whole frame, or close the escape sequence so later output survives."""
+class _Stalled(Exception):
+    pass
+
+
+def write_tty(path, payload, timeout=WRITE_SECONDS):
+    """Write one image as a single uninterruptible write.
+
+    The agent CLI draws on the same terminal. A non-blocking or sliced write can
+    stop halfway through an escape sequence when the terminal is busy; the CLI's
+    next output then cuts the sequence and the remaining base64 shows up as text.
+    The kernel holds the terminal's write lock for the whole of a blocking write,
+    so nothing can land inside it. The timer only covers a terminal that hangs.
+    Returns None, writing nothing, when the terminal is backed up: the CLI may be
+    halfway through its own output then.
+    """
     import select
+    import signal
+
+    def stalled(*_):
+        raise _Stalled
+
     try:
         fd = os.open(path, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
     except OSError:
         return False
-    view, sent, deadline = memoryview(payload), 0, time.monotonic() + WRITE_SECONDS
+    previous = None
+    sent = 0
     try:
-        while sent < len(view):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not select.select([], [fd], [], remaining)[1]:
-                break
-            try:
-                sent += os.write(fd, view[sent:])
-            except BlockingIOError:
-                time.sleep(.005)
-        if 0 < sent < len(view):
-            os.write(fd, b'\x1b\\')
-        return sent == len(view)
-    except OSError:
-        return False
+        if not select.select([], [fd], [], timeout)[1]:
+            return None
+        previous = signal.signal(signal.SIGALRM, stalled)
+        os.set_blocking(fd, True)
+        signal.setitimer(signal.ITIMER_REAL, max(timeout, WRITE_SECONDS))
+        sent = os.write(fd, payload)
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    except (OSError, _Stalled):
+        pass
     finally:
+        if previous is not None:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+        if previous is not None and sent < len(payload):
+            try:
+                os.set_blocking(fd, False)
+                os.write(fd, b'\x1b\\')  # close the sequence so later output survives
+            except OSError:
+                pass
         os.close(fd)
+    return sent == len(payload)
 
 
 def alive(pid):
@@ -166,7 +191,7 @@ class Animator:
             if now >= avatar.due:
                 avatar.index = (avatar.index + 1) % len(state['frames'])
                 try:
-                    avatar.failed = not self.write(state['tty'], self.payload(state, avatar.index))
+                    avatar.failed = self.write(state['tty'], self.payload(state, avatar.index), 0) is False
                 except (OSError, KeyError, TypeError):
                     avatar.failed = True
                 if avatar.failed:
