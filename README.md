@@ -11,7 +11,7 @@
 | 系统与终端 | Codex CLI / Copilot CLI | Claude Code / Antigravity (`agy`) |
 | --- | --- | --- |
 | macOS · Ghostty / kitty | Kitty 协议真实动画 | Kitty 动画，tmux 中使用占位符定位 |
-| Rex · macOS / WSL | Kitty 24-bit 静态帧轮播动画 | Kitty 24-bit 图像占位符 |
+| Rex · macOS / WSL | Kitty 24-bit 静态帧轮播动画 | 工作时逐帧替换图像的动画，空闲 2 分钟后停在当前帧 |
 | macOS · iTerm2 ≥ 3.7.3 | Kitty 图像占位符 | Kitty 图像占位符 |
 | Windows Terminal · WSL | 启用 SIXEL 的 tmux 真实图像（含 tmux 3.6 静态帧保护） | 彩色字符头像回退 |
 | 其他终端 | 彩色字符头像回退 | 彩色字符头像回退 |
@@ -149,7 +149,7 @@ agent-theme set --session SESSION_ID --rotation activity  # 此会话按实际�
 
 从旧版升级时，先按下节更新安装，再运行 `agent-theme refresh` 加载新的 Codex HUD 代码。它只刷新经验证的主题渲染面板，保留 Codex 主进程及任务；之后切换主题无需刷新面板或重启会话。Claude 状态栏会在下次调用时加载新代码。选择 `--shell none` 的用户可以直接执行 `python3 "$HOME/.local/share/agent-theme/theme.py"`，参数相同。
 
-Claude 状态栏默认每 **5 秒**定时刷新一次，新消息和工具调用仍会立即触发刷新。需要更快的计时或逐帧动画时，安装时加 `--refresh-interval 1`；间隔越短，CPU 占用越高，见 [资源占用](docs/CONFIGURATION.md#资源占用)。
+Claude 状态栏默认每 **5 秒**定时刷新一次，新消息和工具调用仍会立即触发刷新。Rex 里的动图由独立进程播放，不受这个间隔影响。需要更快的计时时，安装时加 `--refresh-interval 1`；间隔越短，CPU 占用越高，见 [资源占用](docs/CONFIGURATION.md#资源占用)。
 
 详细变量和指标含义见 [配置说明](docs/CONFIGURATION.md)。
 

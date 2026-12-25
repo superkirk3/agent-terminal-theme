@@ -57,6 +57,7 @@ agent-theme reset --session SESSION_ID
 | `git status` | 分支与暂存区未变化时最多每 15 秒一次，切换分支或提交后立即更新 |
 | Codex / Copilot HUD 文字 | 工作中 1 秒，空闲 2 秒，窗口隐藏时 5 秒；切换主题最迟约 1 秒内生效 |
 | HUD 可见性检查 | 可见时 2 秒，隐藏时 1 秒 |
+| Rex 中 Claude 动图 | 每秒最多约 3.5 帧；所有会话共用一个播放进程，会话空闲 2 分钟后停止，全部空闲时进程退出 |
 
 因此未暂存改动的 `•` 标记最多可能延迟约 15 秒。已安装的旧版本需要重新运行 `install.py` 才会使用新的刷新间隔。
 
@@ -89,6 +90,7 @@ agent-theme refresh
 | `CLAUDE_STATUSLINE_CAST` | Claude 角色，与 Codex 使用同一组角色名 |
 | `CLAUDE_STATUSLINE_STYLE` | Claude 布局，与 Codex 使用同一组布局名 |
 | `CLAUDE_STATUSLINE_IMAGE=off` | 关闭 Claude 的真实图片路径，使用字符回退 |
+| `CLAUDE_STATUSLINE_ANIMATE=off` | 保留图片但不播放动画（仅 Rex） |
 
 ## 显示内容
 

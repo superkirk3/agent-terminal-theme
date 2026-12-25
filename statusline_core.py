@@ -88,6 +88,7 @@ MARKER = "UZUMAKI·NARUTO"
 AVATAR = (10, 5)
 PENDING_IMAGE = []
 PENDING_UPLOADS = []
+PENDING_ANIMATION = []
 PORTRAIT = []
 # Kitty graphics via Unicode placeholders (Ghostty, kitty, Rex, iTerm2 >= 3.7.3):
 # upload once, then print placeholder text; tmux moves it like any other text.
@@ -1374,21 +1375,47 @@ def sample_animation(frames, gaps, limit=REX_MAX_FRAMES):
 
 def kitty_static_payload(image_id, frame, wrap):
     """Upload one static PNG frame + virtual placement (U=1), without a=f/a=a commands."""
-    import base64
-    from portable_images import wrap as tmux_wrap
+    from avatar_animator import frame_payload
+    return frame_payload(image_id, frame.read_bytes(), wrap, *AVATAR)
 
-    def apc(ctrl, data=b""):
-        seq = b"\x1b_G" + ctrl.encode() + (b";" + data if data else b"") + b"\x1b\\"
-        return tmux_wrap(seq, int(wrap))
 
-    data = base64.standard_b64encode(frame.read_bytes())
-    chunks = [data[i:i + 4096] for i in range(0, len(data), 4096)]
-    out = b""
-    for n, chunk in enumerate(chunks):
-        more = int(n < len(chunks) - 1)
-        out += apc(f"a=t,f=100,i={image_id},q=2,m={more}" if n == 0
-                   else f"m={more},q=2", chunk)
-    return out + apc(f"a=p,U=1,i={image_id},c={AVATAR[0]},r={AVATAR[1]},q=2")
+def _terminal_owner(tty):
+    """Closest ancestor using the terminal: the agent CLI, not this short-lived process."""
+    pid = os.getppid()
+    for _ in range(10):
+        for fd in ("0", "1"):
+            try:
+                if os.readlink(f"/proc/{pid}/fd/{fd}") == tty:
+                    return pid
+            except OSError:
+                pass
+        try:
+            pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, IndexError, ValueError):
+            break
+        if pid <= 1:
+            break
+    return 0
+
+
+def animate_later(key, image_id, session, busy):
+    """Hand the visible avatar to the shared animator, starting it only for active work."""
+    if os.environ.get("CLAUDE_STATUSLINE_ANIMATE", "on").lower() in ("0", "off", "false", "no"):
+        return
+    target, directory = kitty_target(session), _cache_dir()
+    if not target or directory is None:
+        return
+    import avatar_animator
+    client, tty, wrap = target
+    if wrap:
+        client = f"{client}-{os.environ['TMUX_PANE'].lstrip('%')}"
+    frames, interval = sample_animation(*animation(key))
+    _write_disk_cache(f"{avatar_animator.PREFIX}{re.sub(r'[^A-Za-z0-9_.-]', '_', client)}.json", {
+        "tty": tty, "layers": int(wrap), "image_id": image_id, "cells": list(AVATAR),
+        "frames": [str(frame) for frame in frames], "interval": interval,
+        "owner": _terminal_owner(tty), "busy": bool(busy)})
+    if busy and len(frames) > 1 and not avatar_animator.running(directory):
+        avatar_animator.spawn(directory)
 
 
 def kitty_payload(image_id, frames, gaps, wrap):
@@ -2273,10 +2300,11 @@ def render(data, now=None, forced=None):
         if data.get("_text_panel_only"):
             return "\n".join(clip(row, columns) for row in rows)
         if protocol == "kitty" and kitty_ready(portrait_key, raw_session_id):
-            if _is_rex_env() and os.environ.get("TMUX_PANE"):
-                avatar = kitty_256_rows(kitty_256_id(portrait_key))
-            elif _is_rex_env():
-                avatar = kitty_slot_rows(kitty_rgb_id(portrait_key))
+            if _is_rex_env():
+                in_tmux = bool(os.environ.get("TMUX_PANE"))
+                image_id = kitty_256_id(portrait_key) if in_tmux else kitty_rgb_id(portrait_key)
+                avatar = kitty_256_rows(image_id) if in_tmux else kitty_slot_rows(image_id)
+                PENDING_ANIMATION[:] = [(portrait_key, image_id, raw_session_id, animated)]
             else:
                 avatar = kitty_rows(portrait_key)
         elif png.is_file() and protocol == "iterm":
@@ -2337,6 +2365,11 @@ def main():
     print(render(data, forced=forced if forced in {"IDLE", "THINKING", "SPEAKING", "USING TOOL"} else None))
     if PENDING_IMAGE:
         draw_image_later(*PENDING_IMAGE[0])
+    if PENDING_ANIMATION:
+        try:
+            animate_later(*PENDING_ANIMATION[0])
+        except OSError:
+            pass
     if PENDING_UPLOADS:
         upload_later()
 
